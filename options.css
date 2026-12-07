@@ -652,3 +652,42 @@ select:focus {
 }
 
 .hint-inline[hidden] { display: none; }
+
+/* --- Tabbed settings shell (v2.0) --- */
+html.is-popup, html.is-popup body { width: 400px; }
+html.is-popup body { box-sizing: border-box; min-height: 0; padding: var(--space-8); }
+@media (max-width: 480px) {
+    html.is-popup, html.is-popup body { width: 100%; }
+}
+.container { margin: 0 auto; }
+.page-head { display: flex; justify-content: space-between; align-items: baseline; }
+.page-head h1 { font-size: var(--font-size-lg); margin-bottom: var(--space-7); }
+.page-head .version { margin: 0; }
+.tabs {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: var(--space-4);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--background);
+    padding-bottom: var(--space-7);
+}
+.tab {
+    grid-column: span 2;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--space-5) var(--space-3);
+    min-height: 44px;
+    background-color: var(--alt-background-neutral);
+    border-radius: var(--radius-md);
+    text-align: center;
+    justify-content: center;
+}
+.tab:nth-child(n+4) { grid-column: span 3; }
+.tab[aria-selected="true"] { background-color: var(--accent); }
+.tab-t { font-size: var(--font-size-xs); font-weight: bold; }
+.tab-s { font-size: 10px; font-weight: normal; color: var(--alt-foreground-neutral); }
+.tab[aria-selected="true"] .tab-s { color: var(--foreground); }
+.panel[hidden] { display: none; }

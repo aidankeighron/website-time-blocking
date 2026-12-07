@@ -24,7 +24,7 @@ function setup(initial = {}) {
     // eslint-disable-next-line no-new-func
     new Function(fs.readFileSync(path.join(__dirname, '..', 'reminders.js'), 'utf8'))();
     // eslint-disable-next-line no-new-func
-    new Function(fs.readFileSync(path.join(__dirname, '..', 'options.js'), 'utf8'))();
+    new Function(require('./options-scripts').readOptionsSource())();
     document.dispatchEvent(new Event('DOMContentLoaded'));
 }
 

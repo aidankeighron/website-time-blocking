@@ -41,7 +41,7 @@ function loadOptionsPage() {
         if (el) el.showPicker = jest.fn();
     });
 
-    const src = fs.readFileSync(path.join(__dirname, '..', 'options.js'), 'utf8');
+    const src = require('./options-scripts').readOptionsSource();
     // eslint-disable-next-line no-new-func
     new Function(src)();
 }

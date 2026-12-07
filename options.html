@@ -9,8 +9,20 @@
 </head>
 <body>
     <div class="container">
-        <h1>Settings</h1>
+        <header class="page-head">
+            <h1>Settings</h1>
+            <p class="version">v1.38</p>
+        </header>
+        <nav class="tabs" role="tablist" aria-label="Settings sections">
+            <button type="button" class="tab" role="tab" id="tab-sites" aria-controls="panel-sites" aria-selected="false" data-tab="sites"><span class="tab-t">Sites</span><span class="tab-s">Who gets blocked</span></button>
+            <button type="button" class="tab" role="tab" id="tab-config" aria-controls="panel-config" aria-selected="false" data-tab="config"><span class="tab-t">Configuration</span><span class="tab-s">Cooldowns &amp; quotes</span></button>
+            <button type="button" class="tab" role="tab" id="tab-limits" aria-controls="panel-limits" aria-selected="false" data-tab="limits"><span class="tab-t">Time Limits</span><span class="tab-s">Schedules &amp; tasks</span></button>
+            <button type="button" class="tab" role="tab" id="tab-shorts" aria-controls="panel-shorts" aria-selected="false" data-tab="shorts"><span class="tab-t">Shorts</span><span class="tab-s">Hide Shorts &amp; Reels</span></button>
+            <button type="button" class="tab" role="tab" id="tab-bypass" aria-controls="panel-bypass" aria-selected="false" data-tab="bypass"><span class="tab-t">Bypass</span><span class="tab-s">Emergency &amp; extend</span></button>
+        </nav>
 
+        <main class="panels">
+        <section class="panel" role="tabpanel" id="panel-sites" aria-labelledby="tab-sites" hidden>
         <div class="section">
             <h2>Target Websites</h2>
             <div class="input-group">
@@ -20,6 +32,9 @@
             <ul id="site-list"></ul>
         </div>
 
+        </section>
+
+        <section class="panel" role="tabpanel" id="panel-config" aria-labelledby="tab-config" hidden>
         <div class="section">
             <h2>Configuration</h2>
             <div class="config-item">
@@ -46,6 +61,130 @@
             <button id="save-config">Save Configuration</button>
         </div>
 
+
+        <div class="section">
+            <h2 class="section-head">
+                Reminders
+                <label class="switch" title="Show reminders on the block screen">
+                    <input type="checkbox" id="reminders-enabled" role="switch" aria-label="Show reminders on the block screen">
+                    <span class="switch-track"></span>
+                </label>
+            </h2>
+            <p class="hint">Your own words, shown one at a time on the block screen.</p>
+            <div id="reminders-editor" hidden>
+                <textarea id="reminders-text" rows="5" placeholder="One reminder per line" aria-describedby="reminders-help"></textarea>
+                <div id="reminders-help" class="tag-help">
+                    <span>One per line. Tags fill in live:</span>
+                    <button type="button" class="tag-chip" data-tag="{site}">{site}</button><span class="tag-desc">site</span>
+                    <button type="button" class="tag-chip" data-tag="{visits}">{visits}</button><span class="tag-desc">visits today</span>
+                    <button type="button" class="tag-chip" data-tag="{time}">{time}</button><span class="tag-desc">time</span>
+                    <button type="button" class="tag-chip" data-tag="{day}">{day}</button><span class="tag-desc">weekday</span>
+                </div>
+                <div class="save-row">
+                    <button id="save-reminders">Save Reminders</button>
+                    <span id="reminders-dirty" class="hint-inline" hidden>Unsaved changes</span>
+                </div>
+            </div>
+        </div>
+
+        </section>
+
+        <section class="panel" role="tabpanel" id="panel-limits" aria-labelledby="tab-limits" hidden>
+        <div class="section">
+            <h2>
+                <img src="icons/half-full-logo.png" alt="Half Full" class="hf-logo-inline">
+                Half Full Integration
+            </h2>
+            <p class="hf-summary">
+                Make limits conditional on your Half Full tasks, they lift automatically once matching tasks are done.
+                <button id="hf-info-btn" class="info-icon" type="button" aria-label="More about Half Full">i</button>
+            </p>
+
+            <div id="hf-logged-out">
+                <form id="hf-login-form">
+                    <div class="config-item">
+                        <label for="hf-email">Half Full email:</label>
+                        <input type="email" id="hf-email" name="username" autocomplete="username" placeholder="you@example.com">
+                    </div>
+                    <div class="config-item">
+                        <label for="hf-password">Password:</label>
+                        <input type="password" id="hf-password" name="current-password" autocomplete="current-password" placeholder="••••••••">
+                    </div>
+                    <div id="hf-login-error" class="error"></div>
+                    <button id="hf-login-btn" type="submit">Sign In with Half Full</button>
+                </form>
+            </div>
+
+            <div id="hf-logged-in" style="display:none;">
+                <p class="hint" id="hf-user-label">Signed in as …</p>
+                <button id="hf-logout-btn" class="btn-secondary">Sign Out</button>
+            </div>
+
+            <p class="hint hf-bottom-link">
+                Don't have Half Full? <a href="https://halffull.pro" target="_blank" class="hf-link">Get it at halffull.pro</a>
+            </p>
+        </div>
+
+
+        <div class="section">
+            <h2>Scheduled Limits</h2>
+            <p class="hint">Cap or fully block usage of all target sites on specific days, during a specific time window. No session can bypass this once the limit is hit.</p>
+            <ul id="scheduled-limit-list"></ul>
+            <button id="add-scheduled-limit-btn">+ Add Scheduled Limit</button>
+        </div>
+
+
+        <div class="section">
+            <h2 class="section-head">
+                Morning Blocking
+                <label class="switch" title="Block target sites for a while after you wake up">
+                    <input type="checkbox" id="morning-enabled" role="switch" aria-label="Morning blocking">
+                    <span class="switch-track"></span>
+                </label>
+            </h2>
+            <p class="hint">After your first browsing of the day, all target sites stay blocked for a while. No session can bypass it.</p>
+            <div id="morning-editor" hidden>
+                <div class="config-item">
+                    <label for="morning-minutes">Wait after waking up (minutes):</label>
+                    <input type="number" id="morning-minutes" min="1" max="1440" value="30">
+                </div>
+                <div class="config-item">
+                    <label for="morning-end">Morning ends at:</label>
+                    <input type="time" id="morning-end" value="11:00">
+                </div>
+                <p class="hint">The block lifts once the wait is over, or at this time, whichever comes first. Browsing for the first time after it skips the block for that day.</p>
+                <button id="save-morning">Save Morning Blocking</button>
+            </div>
+        </div>
+
+        </section>
+
+        <section class="panel" role="tabpanel" id="panel-shorts" aria-labelledby="tab-shorts" hidden>
+        <div class="section">
+            <h2>Block Short-Form Content</h2>
+            <p class="hint">Blocks these outright: no timer, no session, no override. Works whether or not the site is a target site.</p>
+            <div class="toggle-row">
+                <span id="sf-yt-label">YouTube Shorts</span>
+                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="youtubeShorts" role="switch" aria-labelledby="sf-yt-label"><span class="switch-track"></span></label>
+            </div>
+            <div class="toggle-row">
+                <span id="sf-ig-label">Instagram Reels</span>
+                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="instagramReels" role="switch" aria-labelledby="sf-ig-label"><span class="switch-track"></span></label>
+            </div>
+            <div class="toggle-row">
+                <span id="sf-fb-label">Facebook Reels</span>
+                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="facebookReels" role="switch" aria-labelledby="sf-fb-label"><span class="switch-track"></span></label>
+            </div>
+            <div class="toggle-row">
+                <span id="sf-tt-label">TikTok</span>
+                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="tiktok" role="switch" aria-labelledby="sf-tt-label"><span class="switch-track"></span></label>
+            </div>
+            <p class="hint">Only full-page Shorts and Reels are caught. Ones that play inside a regular feed aren't.</p>
+        </div>
+
+        </section>
+
+        <section class="panel" role="tabpanel" id="panel-bypass" aria-labelledby="tab-bypass" hidden>
         <div class="section">
             <h2 class="section-head">
                 Emergency Override
@@ -82,60 +221,8 @@
             </div>
         </div>
 
-        <div class="section">
-            <h2 class="section-head">
-                Reminders
-                <label class="switch" title="Show reminders on the block screen">
-                    <input type="checkbox" id="reminders-enabled" role="switch" aria-label="Show reminders on the block screen">
-                    <span class="switch-track"></span>
-                </label>
-            </h2>
-            <p class="hint">Your own words, shown one at a time on the block screen.</p>
-            <div id="reminders-editor" hidden>
-                <textarea id="reminders-text" rows="5" placeholder="One reminder per line" aria-describedby="reminders-help"></textarea>
-                <div id="reminders-help" class="tag-help">
-                    <span>One per line. Tags fill in live:</span>
-                    <button type="button" class="tag-chip" data-tag="{site}">{site}</button><span class="tag-desc">site</span>
-                    <button type="button" class="tag-chip" data-tag="{visits}">{visits}</button><span class="tag-desc">visits today</span>
-                    <button type="button" class="tag-chip" data-tag="{time}">{time}</button><span class="tag-desc">time</span>
-                    <button type="button" class="tag-chip" data-tag="{day}">{day}</button><span class="tag-desc">weekday</span>
-                </div>
-                <div class="save-row">
-                    <button id="save-reminders">Save Reminders</button>
-                    <span id="reminders-dirty" class="hint-inline" hidden>Unsaved changes</span>
-                </div>
-            </div>
-        </div>
-
-        <div class="section">
-            <h2>Scheduled Limits</h2>
-            <p class="hint">Cap or fully block usage of all target sites on specific days, during a specific time window. No session can bypass this once the limit is hit.</p>
-            <ul id="scheduled-limit-list"></ul>
-            <button id="add-scheduled-limit-btn">+ Add Scheduled Limit</button>
-        </div>
-
-        <div class="section">
-            <h2 class="section-head">
-                Morning Blocking
-                <label class="switch" title="Block target sites for a while after you wake up">
-                    <input type="checkbox" id="morning-enabled" role="switch" aria-label="Morning blocking">
-                    <span class="switch-track"></span>
-                </label>
-            </h2>
-            <p class="hint">After your first browsing of the day, all target sites stay blocked for a while. No session can bypass it.</p>
-            <div id="morning-editor" hidden>
-                <div class="config-item">
-                    <label for="morning-minutes">Wait after waking up (minutes):</label>
-                    <input type="number" id="morning-minutes" min="1" max="1440" value="30">
-                </div>
-                <div class="config-item">
-                    <label for="morning-end">Morning ends at:</label>
-                    <input type="time" id="morning-end" value="11:00">
-                </div>
-                <p class="hint">The block lifts once the wait is over, or at this time, whichever comes first. Browsing for the first time after it skips the block for that day.</p>
-                <button id="save-morning">Save Morning Blocking</button>
-            </div>
-        </div>
+        </section>
+        </main>
 
         <div id="scheduled-limit-modal" class="modal-overlay" style="display:none;">
             <div class="modal-box">
@@ -205,41 +292,6 @@
             </div>
         </div>
 
-        <!-- Half Full Integration -->
-        <div class="section">
-            <h2>
-                <img src="icons/half-full-logo.png" alt="Half Full" class="hf-logo-inline">
-                Half Full Integration
-            </h2>
-            <p class="hf-summary">
-                Make limits conditional on your Half Full tasks, they lift automatically once matching tasks are done.
-                <button id="hf-info-btn" class="info-icon" type="button" aria-label="More about Half Full">i</button>
-            </p>
-
-            <div id="hf-logged-out">
-                <form id="hf-login-form">
-                    <div class="config-item">
-                        <label for="hf-email">Half Full email:</label>
-                        <input type="email" id="hf-email" name="username" autocomplete="username" placeholder="you@example.com">
-                    </div>
-                    <div class="config-item">
-                        <label for="hf-password">Password:</label>
-                        <input type="password" id="hf-password" name="current-password" autocomplete="current-password" placeholder="••••••••">
-                    </div>
-                    <div id="hf-login-error" class="error"></div>
-                    <button id="hf-login-btn" type="submit">Sign In with Half Full</button>
-                </form>
-            </div>
-
-            <div id="hf-logged-in" style="display:none;">
-                <p class="hint" id="hf-user-label">Signed in as …</p>
-                <button id="hf-logout-btn" class="btn-secondary">Sign Out</button>
-            </div>
-
-            <p class="hint hf-bottom-link">
-                Don't have Half Full? <a href="https://halffull.pro" target="_blank" class="hf-link">Get it at halffull.pro</a>
-            </p>
-        </div>
 
         <div id="hf-info-modal" class="modal-overlay" style="display:none;">
             <div class="modal-box">
@@ -259,32 +311,16 @@
             </div>
         </div>
 
-        <div class="section">
-            <h2>Block Short-Form Content</h2>
-            <p class="hint">Blocks these outright: no timer, no session, no override. Works whether or not the site is a target site.</p>
-            <div class="toggle-row">
-                <span id="sf-yt-label">YouTube Shorts</span>
-                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="youtubeShorts" role="switch" aria-labelledby="sf-yt-label"><span class="switch-track"></span></label>
-            </div>
-            <div class="toggle-row">
-                <span id="sf-ig-label">Instagram Reels</span>
-                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="instagramReels" role="switch" aria-labelledby="sf-ig-label"><span class="switch-track"></span></label>
-            </div>
-            <div class="toggle-row">
-                <span id="sf-fb-label">Facebook Reels</span>
-                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="facebookReels" role="switch" aria-labelledby="sf-fb-label"><span class="switch-track"></span></label>
-            </div>
-            <div class="toggle-row">
-                <span id="sf-tt-label">TikTok</span>
-                <label class="switch"><input type="checkbox" class="sf-toggle" data-kind="tiktok" role="switch" aria-labelledby="sf-tt-label"><span class="switch-track"></span></label>
-            </div>
-            <p class="hint">Only full-page Shorts and Reels are caught. Ones that play inside a regular feed aren't.</p>
-        </div>
 
         <div id="status"></div>
-        <p class="version">v1.38</p>
     </div>
     <script src="reminders.js"></script>
+    <script src="options/common.js"></script>
+    <script src="options/sites.js"></script>
+    <script src="options/config.js"></script>
+    <script src="options/limits.js"></script>
+    <script src="options/bypass.js"></script>
+    <script src="options/shorts.js"></script>
     <script src="options.js"></script>
 </body>
 </html>
