@@ -94,7 +94,7 @@ D2. **Emergency = separate grant, not a session.** `overrideGrants[domain] = {st
 plus alarm `override_<domain>`. Checked first (stage 0) and by every tab sweep. Does not overwrite
 an existing session/cooldown; when it ends, whatever was in force resumes. Emergency time is
 **not** billed to scheduled-limit usage (it's an explicit escape; billing it would exhaust caps
-right after use). Weekly allowance unchanged. Quick Extend stays cooldown-only (it's unlimited,
+right after use). Weekly allowance unchanged. Quick Extend stays cooldown-only (no cap on uses,
 so letting it bypass hard blocks would defeat them). Emergency passes and Quick Extend become two
 independent switches instead of a radio choice.
 
@@ -190,35 +190,37 @@ inviting names; every tab carries a short helper line under its controls explain
 ("Schedules & tasks") · **Shorts** ("Hide Shorts & Reels") · **Bypass** ("Emergency & extend").
 There is no More tab and no "Sessions" tab.
 
-1. **Sites** (default tab, first thing seen)
-   - **Half Full card at the very top**: sign-in (email, password, button) / signed-in state with
-     sign-out; one-line explanation ("lift limits automatically when matching tasks are done"),
-     info (i) modal kept.
-   - Add-site row. Then "Apply to every site" card with two tri-state controls (Per site / Force on /
-     Force off), each with a plain-language explanation:
-     - *Ask before opening* — On: each visit asks how long you want to stay. Off: site is free and
-       only blocked during time limits. (this is the per-site "Always blocked" switch)
-     - *Skip prompt for direct links* — opening a specific post/video from search or a chat skips
-       the prompt; homepages still ask. Only on catalog-supported sites.
-   - Site rows show ONLY: the on/off switch (sub-label "Asks before opening" / "Free — blocked only
-     by time limits"), "Bypass when opened from a link" (only if site is in catalog; else hidden),
-     and Remove. No "Limited by" chips.
-2. **Configuration**
-   - Compact 2x2: Cooldown, Input delay, Max length, **Max count** (not "videos"). Helper line.
-   - **"Free time outside schedules"** (replaces the unclear "scheduled limits only"): when on and the
-     user has scheduled limits, configuration limits/cooldowns do not apply outside those hours.
-     Helper text explains it. Default OFF (preserves behaviour) — recommend revisiting default.
-   - **Reminder quotes** card (existing reminders feature: switch, one-per-line textarea, save).
-3. **Time Limits**: limit cards; add-limit sheet. Wording: **Time** (minutes) and **Count** (no
-   "videos"/"YouTube only" label; helper: count only applies to sites with countable items).
-   **Morning blocking** card: switch; when ON its settings (Delay, Ends by) are always visible
-   inline; when OFF it collapses to a one-line card. No click-to-reveal.
-4. **Shorts**: per-platform Block switch + indented "Also hide links & shelves" (unchanged).
-5. **Bypass**: Emergency passes (switch, per week, length, "n left this week"), Quick extend,
-   **Unlimited sessions per day** (moved here from Configuration). No preview card.
+Visual rule: the mockup must use the EXISTING app styling (tokens.css / options.css: monospace
+font, #262626 background, purple accent, neutral-grey rows, accent-text section headings with an
+underline, 40x22 switches). No new theme. No em dashes in any UI text.
+
+1. **Sites** (default tab): add-site row; "Apply to every site" section with two tri-state controls
+   (Per site / Force on / Force off), each with a plain-language explanation:
+   - *Ask before opening* - On: each visit asks how long you want to stay. Off: site is free and
+     only blocked during time limits. (per-site "Always blocked" switch). This is ALSO the answer to
+     the user feedback about configuration limits taking over outside scheduled hours: a site set to
+     "free" is only affected by time limits. NO separate "free time outside schedules" setting.
+   - *Skip prompt for direct links* - specific post/video links skip the prompt; homepages still ask.
+     Catalog-supported sites only.
+   Site rows show ONLY: the switch (sub-label "Asks before opening" / "Free, blocked only by time
+   limits"), "Bypass when opened from a link" (catalog sites only), Remove. No "Limited by" chips.
+2. **Configuration**: Cooldown, Input delay, Max length, Max count (UI text; storage keys unchanged)
+   in the existing config-item row style, plus the existing **Reminders** section reused as is
+   (switch, textarea prefilled with the 4 DEFAULT_REMINDERS from reminders.js, the tag chips
+   {site} {visits} {time} {day} with descriptions, Save Reminders, unsaved indicator).
+3. **Time Limits**: **Half Full Integration section at the top** (logo icons/half-full-logo.png,
+   summary + info modal, email/password sign in, signed-in state "Signed in as ..." + Sign Out,
+   halffull.pro link; same markup as today), then Scheduled Limits, then Morning Blocking. Add-limit
+   sheet wording: **Time** (min) and **Count** (no "videos"). Morning blocking: when ON its settings
+   (Delay, Ends by) are always visible inline; when OFF it collapses to a one-line section.
+4. **Shorts**: per-platform Block switch + indented "Also hide links and shelves".
+5. **Bypass**: Emergency passes and Quick extend only. There is NO "unlimited sessions" concept
+   anywhere in the product (it does not exist in code today either, only in old comments); only
+   count or duration sessions exist, and extra time comes only from emergency passes or Quick extend.
+   No preview card.
 
 Spec adjustments that follow: 01 tab list/mapping (no More: reminders -> Configuration, Half Full ->
-Sites top, unlimited-sessions -> Bypass; file `options/sessions.js` becomes `options/config.js`;
+Half Full -> top of Time Limits; file `options/sessions.js` becomes `options/config.js`;
 `options/more.js` is dropped); 04 targets the Configuration tab and renames "videos" to "count" in
 UI text only (storage keys unchanged); 05/06 labels use "Count"/"Ask before opening" wording.
 

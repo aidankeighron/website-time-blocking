@@ -14,7 +14,7 @@ tab files created here, which is what prevents options.js merge conflicts.
   - `options/limits.js` — scheduled limits list + modal + morning blocking + time picker logic.
   - `options/shorts.js` — short-form switches.
   - `options/bypass.js` — emergency override section.
-  - `options/halffull.js` + reminders live in config.js.
+  - `Half Full lives in limits.js; reminders live in config.js.
   - `options.js` — becomes a tiny bootstrap (`DOMContentLoaded` → call each tab's `restore*`).
   (Directory name `options/` is fine: build.ps1 zips subfolders; confirm by running it or reading it.)
 - `tests/*-options.test.js` — update the loader helper to read all scripts in the same order (put the
@@ -26,9 +26,9 @@ tab files created here, which is what prevents options.js merge conflicts.
   `role="tablist"`, each `role="tab"`, `aria-controls`, icon (inline SVG or emoji-free glyph) over
   a short label: **Sites, Configuration, Time Limits, Shorts, Bypass**.
 - Panels `role="tabpanel"`, only the active one visible (`hidden` attribute).
-- Mapping of current sections → tabs: Target Websites → Sites; Configuration (+ Reminders, + 'Free time outside schedules') → Configuration; Scheduled
-  Limits + Morning Blocking → Limits; Block Short-Form → Shorts; Emergency Override + Unlimited sessions/day → Bypass;
-  Half Full Integration (+ info modal) → top of Sites (prominent). No More tab. Scheduled limit modal stays a modal
+- Mapping of current sections → tabs: Target Websites → Sites; Configuration + Reminders → Configuration; Scheduled
+  Limits + Morning Blocking → Limits; Block Short-Form → Shorts; Emergency Override (+ Quick Extend) → Bypass;
+  Half Full Integration (+ info modal) → top of Time Limits. No More tab. Scheduled limit modal stays a modal
   (on ≤480 px it becomes a full-height bottom sheet via CSS).
 - Remember the last tab in `localStorage` (`wtb.lastTab`); default Sites. Support `#limits` style
   hash to deep-link a tab (block screens will link to `options.html#bypass`).
