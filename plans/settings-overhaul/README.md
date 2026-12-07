@@ -153,7 +153,7 @@ memory survives worker suspension) and CSS `:has()` (short-form hiding). Safe in
 | 01 | [01-settings-ui-shell.md](01-settings-ui-shell.md) — tabbed popup, move sections, popup sizing | sonnet | options.html/js/css, tests/*-options.test.js |
 | 02 | [02-halffull-longest-match.md](02-halffull-longest-match.md) — `!`/`!!` bug | opus | background.js (HF region only) |
 | 03 | [03-emergency-override-everywhere.md](03-emergency-override-everywhere.md) | opus | background.js (stage 0, sweeps, startSession), prompt.js, content.js overlay, options Bypass tab |
-| 04 | [04-configuration-compact.md](04-configuration-compact.md) — single cooldown + dense layout | sonnet (+opus migration step) | background.js cooldown reads, options Sessions tab |
+| 04 | [04-configuration-compact.md](04-configuration-compact.md) — single cooldown + dense layout | sonnet (+opus migration step) | background.js cooldown reads, options Configuration tab |
 | 05 | [05-time-limits-model.md](05-time-limits-model.md) — all-day, scope, count, per-limit spans | opus | background.js scheduled region, options Limits tab, prompt scheduled screen |
 | 06 | [06-site-mode-and-global-rules.md](06-site-mode-and-global-rules.md) — always-blocked slider, globals, metered free sessions | opus | background.js stage 5, options Sites tab |
 | 07 | [07-link-bypass.md](07-link-bypass.md) | opus | background.js nav listeners + stage 6, sites.js patterns, options Sites tab |
@@ -182,49 +182,45 @@ first (they split both into per-stage functions and per-tab files).
 - **Parallel merge conflicts** in background.js: mitigated by 00's stage functions and the
   "touch only your stage" rule in each spec.
 
-## 6. Settings layout (mobile-first, for the mockup)
+## 6. Settings layout (REVISED after mockup review; mockup artifact is the visual reference)
 
-Viewport 360–412 px (Firefox Android full-page) and 400×≤600 px (desktop popup). Dark theme,
-purple accent (existing `tokens.css`). Structure top → bottom:
+Five tabs, shown as a 3 + 2 two-row grid so each has a title AND a one-line teaser (descriptive,
+inviting names; every tab carries a short helper line under its controls explaining what they do):
+**Sites** ("Who gets blocked") · **Configuration** ("Cooldowns & quotes") · **Time Limits**
+("Schedules & tasks") · **Shorts** ("Hide Shorts & Reels") · **Bypass** ("Emergency & extend").
+There is no More tab and no "Sessions" tab.
 
-**Header (sticky, ~96 px):** app name small + version on the right; below it a **6-tab bar** of
-big icon-over-label buttons (each ≥ 56×48 px touch target, active tab = purple pill):
-`Sites · Sessions · Limits · Shorts · Bypass · More`. Status toast pinned bottom.
+1. **Sites** (default tab, first thing seen)
+   - **Half Full card at the very top**: sign-in (email, password, button) / signed-in state with
+     sign-out; one-line explanation ("lift limits automatically when matching tasks are done"),
+     info (i) modal kept.
+   - Add-site row. Then "Apply to every site" card with two tri-state controls (Per site / Force on /
+     Force off), each with a plain-language explanation:
+     - *Ask before opening* — On: each visit asks how long you want to stay. Off: site is free and
+       only blocked during time limits. (this is the per-site "Always blocked" switch)
+     - *Skip prompt for direct links* — opening a specific post/video from search or a chat skips
+       the prompt; homepages still ask. Only on catalog-supported sites.
+   - Site rows show ONLY: the on/off switch (sub-label "Asks before opening" / "Free — blocked only
+     by time limits"), "Bypass when opened from a link" (only if site is in catalog; else hidden),
+     and Remove. No "Limited by" chips.
+2. **Configuration**
+   - Compact 2x2: Cooldown, Input delay, Max length, **Max count** (not "videos"). Helper line.
+   - **"Free time outside schedules"** (replaces the unclear "scheduled limits only"): when on and the
+     user has scheduled limits, configuration limits/cooldowns do not apply outside those hours.
+     Helper text explains it. Default OFF (preserves behaviour) — recommend revisiting default.
+   - **Reminder quotes** card (existing reminders feature: switch, one-per-line textarea, save).
+3. **Time Limits**: limit cards; add-limit sheet. Wording: **Time** (minutes) and **Count** (no
+   "videos"/"YouTube only" label; helper: count only applies to sites with countable items).
+   **Morning blocking** card: switch; when ON its settings (Delay, Ends by) are always visible
+   inline; when OFF it collapses to a one-line card. No click-to-reveal.
+4. **Shorts**: per-platform Block switch + indented "Also hide links & shelves" (unchanged).
+5. **Bypass**: Emergency passes (switch, per week, length, "n left this week"), Quick extend,
+   **Unlimited sessions per day** (moved here from Configuration). No preview card.
 
-1. **Sites** (default tab)
-   - Add row at the very top: `[ example.com            ][ + Add ]` (one tap from opening).
-   - *All sites* card (collapsed by default, one line summary "Per-site rules"): two tri-state
-     segmented controls: **Always blocked**: Per site / All on / All off ("off" = only blocked
-     during time limits). **Link bypass**: Per site / All on / All off.
-   - Site list: each row = favicon letter + domain, an **Always blocked** switch on the right, a
-     chevron to expand. Expanded row: "Bypass when opened from a link" switch (only if the site
-     is in the catalog; else greyed note "Not available for this site"), small chips "Limited by:
-     Weekday focus, Homework" (limits whose scope includes it), Remove (red text button).
-   - Row hint when Always blocked is off: "Free outside time limits".
-2. **Sessions** (configuration limits)
-   - Compact 2×2 grid of number fields with unit suffix: `Cooldown [30] min` · `Input delay [5] s`
-     · `Max length [—] min` · `Max videos [—]` (empty = no cap). Auto-saves on change.
-   - One-line hint: "Cooldown starts when a session ends. Max values trim longer requests."
-3. **Limits** (time limits + morning)
-   - List of limit cards: color dot (Half Full color if conditional) · title line "Weekdays ·
-     All day" or "Mon–Fri · 1:00–5:00 PM" · limit line "Full block" / "10 min or 5 videos" ·
-     scope chips "All sites" or "YouTube, Instagram" · condition chip `if "!!"`. Tap = edit.
-   - `+ Add limit` button → bottom sheet editor (full-height on mobile): Days (chips + presets),
-     **All day** switch (hides the time row), Time row, Limit: segmented `Block fully | Allow`,
-     when Allow: `[10] min` and/or `[5] videos` (videos field shows "YouTube only" helper),
-     **Sites**: `All target sites` / `Choose…` → checklist of target sites, Half Full condition
-     dropdown, Save/Cancel.
-   - **Morning blocking** card below the list: switch + (when on) `Wait [30] min · Ends by [11:00]`.
-4. **Shorts**
-   - One row per platform (YouTube Shorts, Instagram Reels, Facebook Reels, TikTok): **Block**
-     switch; beneath it (when on) an indented "Also hide links & shelves" switch (default on; not
-     shown for TikTok).
-5. **Bypass**
-   - **Emergency passes** card: switch, `[2] per week × [5] min`, "1 of 2 left this week · resets
-     Monday". Hint: "Works on every block screen: time limits, morning, shorts, cooldowns."
-   - **Quick extend** card: switch, `[30] s`, hint "Only on cooldown screens, unlimited."
-6. **More**
-   - Reminders (switch + editor), Half Full account (sign in / signed in as …), About + version.
+Spec adjustments that follow: 01 tab list/mapping (no More: reminders -> Configuration, Half Full ->
+Sites top, unlimited-sessions -> Bypass; file `options/sessions.js` becomes `options/config.js`;
+`options/more.js` is dropped); 04 targets the Configuration tab and renames "videos" to "count" in
+UI text only (storage keys unchanged); 05/06 labels use "Count"/"Ask before opening" wording.
 
 ## 7. Open questions (recommended answer first)
 

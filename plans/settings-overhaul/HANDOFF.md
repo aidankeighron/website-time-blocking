@@ -32,7 +32,7 @@ different functions). Commit per item with message `v2.0 <NN>: <title>`.
 - [ ] [02-halffull-longest-match.md](02-halffull-longest-match.md) [opus] — the `!`/`!!` bug.
       Verify: `tests/halffull-patterns.test.js` incl. the exact `!`/`!!` scenario.
 - [ ] [04-configuration-compact.md](04-configuration-compact.md) [sonnet; step B migration → opus]
-      Verify: legacy-key tests still green, migration table test, Sessions tab ≤ 140 px tall.
+      Verify: legacy-key tests still green, migration table test, Configuration tab ≤ 140 px tall.
 
 **Wave C (after B merged; parallel OK)**
 - [ ] [03-emergency-override-everywhere.md](03-emergency-override-everywhere.md) [opus]

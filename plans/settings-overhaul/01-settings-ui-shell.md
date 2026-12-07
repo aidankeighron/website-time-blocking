@@ -5,16 +5,16 @@ popup sizing). Runs in parallel with 00 (different files). Every later piece add
 tab files created here, which is what prevents options.js merge conflicts.
 
 ## Files
-- `options.html` — tab bar + 6 tab panels; existing sections moved verbatim (keep all element ids).
+- `options.html` — tab bar + 5 tab panels; existing sections moved verbatim (keep all element ids).
 - `options.css` — tab bar, panel, compact cards, popup sizing.
 - `options.js` → split into per-tab scripts (plain `<script>` tags, no modules, load order below):
   - `options/common.js` — `showStatus`, `readIntSetting`, `getDomain`, `clampSessionCap`, `formatTime`, `localDateKey`, tab switching.
   - `options/sites.js` — target sites list (`addSite`, `createSiteElement`, save of `targetSites`).
-  - `options/sessions.js` — Configuration section (cooldowns, input delay, max length/videos).
+  - `options/config.js` — Configuration section (cooldowns, input delay, max length/videos).
   - `options/limits.js` — scheduled limits list + modal + morning blocking + time picker logic.
   - `options/shorts.js` — short-form switches.
   - `options/bypass.js` — emergency override section.
-  - `options/more.js` — reminders + Half Full.
+  - `options/halffull.js` + reminders live in config.js.
   - `options.js` — becomes a tiny bootstrap (`DOMContentLoaded` → call each tab's `restore*`).
   (Directory name `options/` is fine: build.ps1 zips subfolders; confirm by running it or reading it.)
 - `tests/*-options.test.js` — update the loader helper to read all scripts in the same order (put the
@@ -22,13 +22,13 @@ tab files created here, which is what prevents options.js merge conflicts.
 - Don't touch background.js, prompt.*, content.js, manifests.
 
 ## Layout
-- Sticky header: small title "Website Time Blocking" + version; tab bar of 6 buttons
+- Sticky header: small title "Website Time Blocking" + version; tab grid of 5 buttons (3+2 rows, title + teaser line each; see README §6)
   `role="tablist"`, each `role="tab"`, `aria-controls`, icon (inline SVG or emoji-free glyph) over
-  a short label: **Sites, Sessions, Limits, Shorts, Bypass, More**.
+  a short label: **Sites, Configuration, Time Limits, Shorts, Bypass**.
 - Panels `role="tabpanel"`, only the active one visible (`hidden` attribute).
-- Mapping of current sections → tabs: Target Websites → Sites; Configuration → Sessions; Scheduled
-  Limits + Morning Blocking → Limits; Block Short-Form → Shorts; Emergency Override → Bypass;
-  Reminders + Half Full Integration (+ info modal) → More. Scheduled limit modal stays a modal
+- Mapping of current sections → tabs: Target Websites → Sites; Configuration (+ Reminders, + 'Free time outside schedules') → Configuration; Scheduled
+  Limits + Morning Blocking → Limits; Block Short-Form → Shorts; Emergency Override + Unlimited sessions/day → Bypass;
+  Half Full Integration (+ info modal) → top of Sites (prominent). No More tab. Scheduled limit modal stays a modal
   (on ≤480 px it becomes a full-height bottom sheet via CSS).
 - Remember the last tab in `localStorage` (`wtb.lastTab`); default Sites. Support `#limits` style
   hash to deep-link a tab (block screens will link to `options.html#bypass`).

@@ -1,6 +1,6 @@
 # 04 — Configuration block: single cooldown, compact layout  [sonnet] (+ step B [opus])
 
-Depends on: 00 (migration runner), 01 (Sessions tab, `options/sessions.js`).
+Depends on: 00 (migration runner), 01 (Configuration tab, `options/config.js`).
 
 ## Storage
 - New `cooldownMinutes` (int ≥1, default 30). Replaces `durationCooldown` and `countCooldown`.
@@ -19,7 +19,7 @@ keys in the list for the fallback). Touch nothing else in those functions.
 `cooldownMinutes = Math.max(valid(durationCooldown) ?? 30, valid(countCooldown) ?? 30)` where
 `valid` = finite integer ≥1. Skip if `cooldownMinutes` already set. Fresh install → 30.
 
-### C. Options Sessions tab [sonnet]
+### C. Options Configuration tab [sonnet]
 - Replace the five rows with a 2×2 grid of compact fields (label above, input with unit suffix):
   `Cooldown [30] min` · `Input delay [5] s` / `Max length [ ] min` · `Max videos [ ]`.
   Empty max fields = "no cap" (placeholder "none"; stored as the hard max 1440 / 100 like today).
@@ -35,5 +35,5 @@ keys in the list for the fallback). Touch nothing else in those functions.
   then add cases with `cooldownMinutes` only.
 - New: migration table (none / one / both legacy / invalid values / already migrated).
 - New: count cooldown and duration cooldown both use `cooldownMinutes` when set.
-- `scheduled-limits-options.test.js` / new `sessions-options.test.js`: grid renders values, change
+- `scheduled-limits-options.test.js` / new `config-options.test.js`: grid renders values, change
   → storage write, clearing a max field stores the hard max.
