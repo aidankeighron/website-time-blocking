@@ -58,6 +58,7 @@ const WTB_DEBUG = false;
 const HF_API_KEY = 'AIzaSyAFllak-Mt7RTf0hFInUMR8-25PeaiHE34';
 const HF_PROJECT_ID = 'alchemy-a816c';
 const HF_TASK_CACHE_TTL_MS = 2 * 60 * 1000; // 2 min cache for today's tasks
+const HF_PATTERN_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min cache for the user's pattern list
 const HF_DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
 // Mirrors half-full-desktop's dateToWeekNumber (week IDs map to Firestore week docs).
@@ -107,8 +108,8 @@ function hfParseFirestoreDoc(doc) {
     return result;
 }
 
-// Dedupes concurrent refresh attempts — buildHalfFullPatternMap can call hfGetValidToken for
-// several patterns at once with an expired token; without this each call independently hits
+// Dedupes concurrent refresh attempts — several buildHalfFullPatternMap calls (navigations,
+// alarms, caps) can call hfGetValidToken at once with an expired token; without this each call independently hits
 // the refresh endpoint and independently writes the result, racing each other.
 let hfTokenRefreshInFlight = null;
 
@@ -153,80 +154,228 @@ async function hfRefreshTokenNow(auth) {
         return updated.idToken;
     } catch {
         // Network-level failure (offline, timeout, DNS) — likely transient. Leave auth intact
-        // and just report "no valid token right now" for this one check; hfIsPatternActive's
+        // and just report "no valid token right now" for this one check; buildHalfFullPatternMap's
         // own conservative fallback (limit stays active) handles the rest.
         return null;
     }
 }
 
-// Returns true if today's Half Full tasks contain at least one INCOMPLETE task matching pattern.
-// Uses a short cache to avoid hitting Firestore on every navigation.
-// Conservative fallback: if auth fails or fetch fails, returns true (limit stays active).
-async function hfIsPatternActive(pattern) {
-    if (!pattern || !pattern.pattern) return true;
-    const token = await hfGetValidToken();
-    if (!token) return true;
-    const stored = await chrome.storage.local.get({ halfFullAuth: null, halfFullTaskCache: null });
-    const auth = stored.halfFullAuth;
-    if (!auth || !auth.uid) return true;
+// Fetches today's Half Full tasks (array, possibly empty) using a short cache to avoid hitting
+// Firestore on every navigation. Returns null when the answer is indeterminate (no auth, token
+// refresh failed, network/server error) — callers treat that conservatively (limit stays active).
+async function hfGetTodayTasks(token, auth) {
+    if (!token || !auth || !auth.uid) return null;
     const now = Date.now();
-    const cache = stored.halfFullTaskCache;
-    let tasks = null;
+    const { halfFullTaskCache: cache } = await chrome.storage.local.get({ halfFullTaskCache: null });
     if (cache && cache.fetchedAt && (now - cache.fetchedAt) < HF_TASK_CACHE_TTL_MS) {
-        tasks = cache.tasks;
-    } else {
-        try {
-            const today = new Date();
-            const weekId = `week${hfDateToWeekNumber(today)}`;
-            const url = `https://firestore.googleapis.com/v1/projects/${HF_PROJECT_ID}/databases/(default)/documents/users/${auth.uid}/weeks/${weekId}`;
-            const resp = await fetch(url, {
-                headers: { 'Authorization': `Bearer ${token}` },
-                signal: AbortSignal.timeout(5000),
-            });
-            if (resp.ok) {
-                const doc = await resp.json();
-                const weekData = hfParseFirestoreDoc(doc);
-                const todayName = HF_DAY_NAMES[today.getDay()];
-                const dayTasks = weekData && weekData.tasks && weekData.tasks[todayName];
-                tasks = dayTasks ? Object.values(dayTasks) : [];
-                await chrome.storage.local.set({ halfFullTaskCache: { tasks, fetchedAt: now } });
-            } else if (resp.status === 404) {
-                tasks = [];
-                await chrome.storage.local.set({ halfFullTaskCache: { tasks, fetchedAt: now } });
-            } else {
-                // Deliberately NOT falling back to cache.tasks here: this branch is only ever
-                // reached when the cache already failed its own freshness check above, so
-                // "the cache" could be hours or days old — reusing it isn't a soft fallback,
-                // it's silently trusting arbitrarily stale data. Treat as indeterminate instead,
-                // which the tasks === null check below turns into the documented conservative
-                // behavior (limit stays active).
-                tasks = null;
-            }
-        } catch {
-            tasks = null;
-        }
+        return Array.isArray(cache.tasks) ? cache.tasks : null;
     }
-    if (tasks === null) return true; // can't determine — conservative
-    const pat = pattern.pattern.toLowerCase();
-    const type = pattern.type || 'any';
-    return tasks.some(task => {
-        if (!task || !task.name || task.checked) return false;
-        const name = task.name.toLowerCase();
-        if (type === 'start') return name.startsWith(pat);
-        if (type === 'end') return name.endsWith(pat);
-        return name.includes(pat);
-    });
+    try {
+        const today = new Date();
+        const weekId = `week${hfDateToWeekNumber(today)}`;
+        const url = `https://firestore.googleapis.com/v1/projects/${HF_PROJECT_ID}/databases/(default)/documents/users/${auth.uid}/weeks/${weekId}`;
+        const resp = await fetch(url, {
+            headers: { 'Authorization': `Bearer ${token}` },
+            signal: AbortSignal.timeout(5000),
+        });
+        let tasks;
+        if (resp.ok) {
+            const doc = await resp.json();
+            const weekData = hfParseFirestoreDoc(doc);
+            const todayName = HF_DAY_NAMES[today.getDay()];
+            const dayTasks = weekData && weekData.tasks && weekData.tasks[todayName];
+            tasks = dayTasks ? Object.values(dayTasks) : [];
+        } else if (resp.status === 404) {
+            tasks = [];
+        } else {
+            // Deliberately NOT falling back to cache.tasks here: this branch is only ever
+            // reached when the cache already failed its own freshness check above, so
+            // "the cache" could be hours or days old — reusing it isn't a soft fallback,
+            // it's silently trusting arbitrarily stale data. Treat as indeterminate instead
+            // (limit stays active).
+            return null;
+        }
+        await chrome.storage.local.set({ halfFullTaskCache: { tasks, fetchedAt: now } });
+        return tasks;
+    } catch {
+        return null;
+    }
+}
+
+// Parses a Firestore `users/{uid}/pattern` collection listing into
+// [{ id, pattern, type, color, uuid, visible }]. Same shape as options/limits.js
+// refreshHalfFullPatterns writes to `halfFullPatterns`.
+function hfParsePatternDocs(data) {
+    const docs = (data && data.documents) || [];
+    return docs.map(doc => {
+        const f = doc.fields || {};
+        const id = String(doc.name || '').split('/').pop();
+        return {
+            id,
+            pattern: f.pattern && f.pattern.stringValue || '',
+            type: f.type && f.type.stringValue || 'any',
+            color: f.color && f.color.stringValue || 'default',
+            uuid: f.uuid && f.uuid.stringValue || id,
+            visible: f.visible ? f.visible.booleanValue : true,
+        };
+    }).filter(p => p.pattern);
+}
+
+// Returns the user's full Half Full pattern list (cached in `halfFullPatterns`, refreshed every
+// HF_PATTERN_CACHE_TTL_MS). Never indeterminate: on fetch failure it returns whatever is cached
+// (possibly stale, possibly []) — buildHalfFullPatternMap then still has the limits' own patterns.
+async function hfGetPatterns(token, auth) {
+    const now = Date.now();
+    const stored = await chrome.storage.local.get({ halfFullPatterns: [], halfFullPatternsFetchedAt: 0 });
+    const cached = Array.isArray(stored.halfFullPatterns) ? stored.halfFullPatterns : [];
+    if (stored.halfFullPatternsFetchedAt && (now - stored.halfFullPatternsFetchedAt) < HF_PATTERN_CACHE_TTL_MS) {
+        return cached;
+    }
+    if (!token || !auth || !auth.uid) return cached;
+    try {
+        const url = `https://firestore.googleapis.com/v1/projects/${HF_PROJECT_ID}/databases/(default)/documents/users/${auth.uid}/pattern`;
+        const resp = await fetch(url, {
+            headers: { 'Authorization': `Bearer ${token}` },
+            signal: AbortSignal.timeout(5000),
+        });
+        if (!resp.ok) return cached;
+        const patterns = hfParsePatternDocs(await resp.json());
+        await chrome.storage.local.set({ halfFullPatterns: patterns, halfFullPatternsFetchedAt: now });
+        return patterns;
+    } catch {
+        return cached;
+    }
+}
+
+// --- Half Full matching: longest matching pattern wins ---
+// Each incomplete task belongs to exactly ONE pattern: the best of every pattern that matches it
+// by its own type. Without this, a task "!! pay rent" also matches "!" (startsWith/includes), so
+// a "!" limit would stay active as long as any "!!" task is open.
+
+function hfNormType(type) {
+    return type === 'start' || type === 'end' ? type : 'contains';
+}
+
+function hfPatternKey(p) {
+    return `${String(p.pattern).toLowerCase()}|${hfNormType(p.type)}`;
+}
+
+function hfMatches(nameLower, p) {
+    const pat = String(p.pattern).toLowerCase();
+    const type = hfNormType(p.type);
+    if (type === 'start') return nameLower.startsWith(pat);
+    if (type === 'end') return nameLower.endsWith(pat);
+    return nameLower.includes(pat);
+}
+
+function hfCompareIds(a, b) {
+    const ia = a == null ? null : String(a);
+    const ib = b == null ? null : String(b);
+    if (ia === ib) return 0;
+    if (ia === null) return 1;
+    if (ib === null) return -1;
+    return ia < ib ? -1 : 1;
+}
+
+// Pure. Returns the best-matching candidate pattern for a task name, or null.
+// Order: longest pattern text; then start/end over contains; then lowest id; then key.
+function hfBestPatternForTask(name, candidates) {
+    if (!name) return null;
+    const nameLower = String(name).toLowerCase();
+    let best = null;
+    for (const p of candidates || []) {
+        if (!p || !p.pattern || !hfMatches(nameLower, p)) continue;
+        if (!best) { best = p; continue; }
+        const lenDiff = String(p.pattern).length - String(best.pattern).length;
+        if (lenDiff !== 0) { if (lenDiff > 0) best = p; continue; }
+        const specP = hfNormType(p.type) === 'contains' ? 0 : 1;
+        const specB = hfNormType(best.type) === 'contains' ? 0 : 1;
+        if (specP !== specB) { if (specP > specB) best = p; continue; }
+        const idCmp = hfCompareIds(p.id, best.id);
+        if (idCmp !== 0) { if (idCmp < 0) best = p; continue; }
+        if (hfPatternKey(p) < hfPatternKey(best)) best = p;
+    }
+    return best;
+}
+
+// Pure. Set of normalized `text|type` keys that are the best pattern of at least one
+// unchecked task.
+function hfActivePatternKeys(tasks, candidates) {
+    const keys = new Set();
+    for (const task of tasks || []) {
+        if (!task || !task.name || task.checked) continue;
+        const best = hfBestPatternForTask(task.name, candidates);
+        if (best) keys.add(hfPatternKey(best));
+    }
+    return keys;
+}
+
+// Pure. Merges the fetched pattern list with the copies stored on limits into one candidate
+// list. Fetched patterns win: a limit copy whose id is already present is dropped (its text may
+// be stale), and same `text|type` patterns collapse to one entry.
+function hfBuildCandidates(fetched, limitPatterns) {
+    const byKey = new Map();
+    const ids = new Set();
+    const add = (p, fromLimit) => {
+        if (!p || !p.pattern) return;
+        if (fromLimit && p.id != null && ids.has(String(p.id))) return;
+        const key = hfPatternKey(p);
+        const existing = byKey.get(key);
+        if (!existing || hfCompareIds(p.id, existing.id) < 0) byKey.set(key, p);
+        if (p.id != null) ids.add(String(p.id));
+    };
+    (fetched || []).forEach(p => add(p, false));
+    (limitPatterns || []).forEach(p => add(p, true));
+    return [...byKey.values()];
+}
+
+// Pure. The key a limit's stored pattern resolves to: the candidate with the same id (current
+// text from Half Full) if there is one, else the limit's own copy.
+function hfLimitPatternKey(limitPattern, candidates) {
+    if (limitPattern.id != null) {
+        const byId = (candidates || []).find(c => c.id != null && String(c.id) === String(limitPattern.id));
+        if (byId) return hfPatternKey(byId);
+    }
+    return hfPatternKey(limitPattern);
 }
 
 // Build a map { [limitId]: boolean } for all entries with halfFullPattern that are currently
 // in their time window. Entries without halfFullPattern are omitted (treated as always active).
+// Conservative: no token / no auth / task fetch failure -> every checked entry stays active.
 async function buildHalfFullPatternMap(entries, now = Date.now()) {
     const needsCheck = entries.filter(e => e.halfFullPattern && isWindowActive(e, now));
     if (needsCheck.length === 0) return {};
-    const results = await Promise.all(needsCheck.map(e => hfIsPatternActive(e.halfFullPattern)));
+    const allActive = () => {
+        const map = {};
+        needsCheck.forEach(e => { map[e.id] = true; });
+        return map;
+    };
+    const token = await hfGetValidToken();
+    if (!token) return allActive();
+    const stored = await chrome.storage.local.get({ halfFullAuth: null, scheduledLimits: [] });
+    const auth = stored.halfFullAuth;
+    if (!auth || !auth.uid) return allActive();
+    const [tasks, fetched] = await Promise.all([hfGetTodayTasks(token, auth), hfGetPatterns(token, auth)]);
+    if (tasks === null) return allActive();
+    // Callers sometimes pass a filtered entry list (getSessionCaps) — candidates must still
+    // cover every limit's pattern, so read the full list too.
+    const limitPatterns = [...(stored.scheduledLimits || []), ...entries]
+        .map(e => e && e.halfFullPattern).filter(p => p && p.pattern);
+    const candidates = hfBuildCandidates(fetched, limitPatterns);
+    const activeKeys = hfActivePatternKeys(tasks, candidates);
     const map = {};
-    needsCheck.forEach((e, i) => { map[e.id] = results[i]; });
+    needsCheck.forEach(e => {
+        const p = e.halfFullPattern;
+        map[e.id] = !p.pattern ? true : activeKeys.has(hfLimitPatternKey(p, candidates));
+    });
     return map;
+}
+
+if (typeof jest !== 'undefined') {
+    globalThis.__wtbHalfFull = {
+        hfBestPatternForTask, hfActivePatternKeys, hfBuildCandidates, hfLimitPatternKey,
+        hfParsePatternDocs, hfPatternKey, buildHalfFullPatternMap,
+    };
 }
 
 // --- Scheduled Limits Helpers ---
@@ -1032,12 +1181,33 @@ function resolveSiteSettings(domain, data) {
     return { ...SITE_DEFAULTS };
 }
 
+// Owned by spec 04. A cooldown length in minutes: a positive integer (numeric strings accepted,
+// since legacy options builds could store them), else null.
+function validCooldownMinutes(v) {
+    const n = (typeof v === 'string' && v.trim() !== '') ? Number(v) : v;
+    return (typeof n === 'number' && Number.isInteger(n) && n >= 1) ? n : null;
+}
+
+// Owned by spec 04. The single cooldown length (minutes). `cooldownMinutes` wins when valid.
+// Before the '2.0-single-cooldown' migration has run, fall back to the legacy per-type key
+// exactly as the old readers did (`durationCooldown || 30` / `countCooldown || 30`), so
+// unmigrated storage behaves identically; with no type, the max of both (what the migration
+// writes). Callers keep the legacy keys in their storage.get lists for this fallback.
+function cooldownMinutesOf(data, type) {
+    const d = data || {};
+    const unified = validCooldownMinutes(d.cooldownMinutes);
+    if (unified !== null) return unified;
+    if (type === 'duration') return d.durationCooldown || 30;
+    if (type === 'count') return d.countCooldown || 30;
+    return Math.max(d.durationCooldown || 30, d.countCooldown || 30);
+}
+
 // Owned by spec 00; pieces may ADD keys to the read list (04 cooldownMinutes, 03 overrideGrants, ...).
 // One storage read for the whole decision. `nav` = { transitionType, transitionQualifiers,
 // sourceUrl } (filled by spec 07; {} otherwise).
 async function loadAccessContext(tabId, url, domain, nav = {}) {
     const data = await chrome.storage.local.get([
-        'activeSessions', 'cooldowns', 'countCooldown', 'durationCooldown',
+        'activeSessions', 'cooldowns', 'countCooldown', 'durationCooldown', 'cooldownMinutes',
         'scheduledLimits', 'scheduledUsage', 'scheduledSpanStart', 'scheduledSpanLastLiveness',
         'siteSettings', 'globalRules',
     ]);
@@ -1124,7 +1294,7 @@ async function stageActiveSession(ctx) {
         // Validation Logic per type
         if (session.type === 'duration') {
             const endTime = session.endTime;
-            const cooldownDuration = data.durationCooldown || 30;
+            const cooldownDuration = cooldownMinutesOf(data, 'duration');
             const cooldownEndTime = endTime + (cooldownDuration * 60 * 1000);
 
             if (now > cooldownEndTime) {
@@ -1211,7 +1381,7 @@ async function stageActiveSession(ctx) {
                 if (session.videosWatched > session.targetCount) {
                     // Start Cooldown / Limit Reached
                     if (!session.cooldownEndTime) {
-                         const cooldownDuration = data.countCooldown || 30;
+                         const cooldownDuration = cooldownMinutesOf(data, 'count');
                          const cooldownEnd = now + (cooldownDuration * 60 * 1000);
                          session.cooldownEndTime = cooldownEnd;
 
@@ -1241,7 +1411,7 @@ async function stageActiveSession(ctx) {
                      // Check if we just hit the limit (Nth video) — cooldown starts NOW even
                      // though this navigation (the Nth video itself) is still allowed through.
                      if (session.videosWatched === session.targetCount) {
-                         const cooldownDuration = data.countCooldown || 30; // default 30 min
+                         const cooldownDuration = cooldownMinutesOf(data, 'count'); // default 30 min
                          // Start cooldown NOW
                          const cooldownEnd = now + (cooldownDuration * 60 * 1000);
                          session.cooldownEndTime = cooldownEnd;
@@ -1418,7 +1588,7 @@ function getYouTubeVideoId(url) {
 }
 
 async function endSessionAndStartCooldownInternal(domain, type, overrideStartTime = null, isExtend = false) {
-    const data = await chrome.storage.local.get(['activeSessions', 'cooldowns', 'durationCooldown', 'countCooldown']);
+    const data = await chrome.storage.local.get(['activeSessions', 'cooldowns', 'durationCooldown', 'countCooldown', 'cooldownMinutes']);
     const sessions = data.activeSessions || {};
     const cooldowns = data.cooldowns || {};
 
@@ -1431,7 +1601,7 @@ async function endSessionAndStartCooldownInternal(domain, type, overrideStartTim
     // the real cooldown further into the future by a full cooldown length, directly
     // contradicting the UI's own "grants a brief extra window without resetting your cooldown."
     if (!isExtend) {
-        const durationMinutes = (type === 'duration' ? data.durationCooldown : data.countCooldown) || 30;
+        const durationMinutes = cooldownMinutesOf(data, type === 'duration' ? 'duration' : 'count');
 
         // New Structure: Store start time and duration
         cooldowns[domain] = {
@@ -1720,7 +1890,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // half-recorded. Rule for every reader: work before the migration ran (fall back to legacy keys).
 // On reason 'install' migrations still run and must write correct defaults for empty storage.
 const MIGRATIONS = [
-    // { id: '2.0-single-cooldown', run: async (data, reason) => ({ ...keysToSet }) }   // added by 04
+    // Spec 04: one cooldown for duration and count sessions. Takes the longer of the two legacy
+    // values (invalid/missing count as 30) so nobody's cooldown gets shorter. Legacy keys stay.
+    // Fresh install (empty storage) -> 30. An already-valid cooldownMinutes is left alone.
+    {
+        id: '2.0-single-cooldown',
+        run: async (data) => {
+            if (validCooldownMinutes(data.cooldownMinutes) !== null) return undefined;
+            return {
+                cooldownMinutes: Math.max(
+                    validCooldownMinutes(data.durationCooldown) ?? 30,
+                    validCooldownMinutes(data.countCooldown) ?? 30,
+                ),
+            };
+        },
+    },
     // { id: '2.0-override-split',  run: ... }                                         // added by 03
     // { id: '2.0-per-limit-spans', run: ... }                                         // added by 05
 ];
@@ -2133,8 +2317,8 @@ async function startSessionInternal(url, type, value, origin, originTabId) {
         return false;
     }
 
-    const cooldownData = await chrome.storage.local.get(['durationCooldown']);
-    const durationCooldown = cooldownData.durationCooldown || 30;
+    const cooldownData = await chrome.storage.local.get(['durationCooldown', 'cooldownMinutes']);
+    const durationCooldown = cooldownMinutesOf(cooldownData, 'duration');
 
     const session = {
         type: type,
@@ -2198,5 +2382,6 @@ if (typeof jest !== 'undefined') {
     globalThis.__wtbTest = {
         ACCESS_STAGES, MIGRATIONS, runMigrations, resolveSiteSettings, SITE_DEFAULTS,
         loadAccessContext, checkAccessSerialized, guardShortForm,
+        cooldownMinutesOf,
     };
 }
