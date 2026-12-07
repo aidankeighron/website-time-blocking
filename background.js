@@ -1,5 +1,10 @@
 // background.js
 
+// Site catalog (sites.js). Chrome's service worker loads it here; Firefox lists it before this
+// file in background.scripts; jest assigns it to global in tests/setup.js. Read it through
+// globalThis.WTBSites.
+if (typeof importScripts === 'function' && typeof WTBSites === 'undefined') importScripts('sites.js');
+
 // State management
 // We use chrome.storage.local for persistence.
 
@@ -835,15 +840,22 @@ async function sweepTabsForShortForm() {
     }));
 }
 
-// The single per-navigation decision: short-form block first (applies everywhere), then the
-// normal target-site access check. Returns true if blocked, false if a target site was allowed,
-// null if the URL isn't something this extension manages at all.
-async function guardNavigation(tabId, url, domain) {
+// Short-form block for this URL (any site, target or not). Returns true if it redirected the tab.
+// Owned by spec 03 (adds the emergency-grant check here) / 08.
+async function guardShortForm(tabId, url, domain) {
     const kind = await shortFormBlockFor(url);
     if (kind) {
         await redirectToPrompt(tabId, shortFormPromptUrl(url, kind));
         return true;
     }
+    return false;
+}
+
+// The single per-navigation decision: short-form block first (applies everywhere), then the
+// normal target-site access check. Returns true if blocked, false if a target site was allowed,
+// null if the URL isn't something this extension manages at all.
+async function guardNavigation(tabId, url, domain) {
+    if (await guardShortForm(tabId, url, domain)) return true;
     if (await isTargetSite(url)) return checkAccess(tabId, url, domain);
     return null;
 }
