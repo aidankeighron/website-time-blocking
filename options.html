@@ -38,12 +38,8 @@
         <div class="section">
             <h2>Configuration</h2>
             <div class="config-item">
-                <label for="duration-cooldown">Duration Cooldown (minutes):</label>
-                <input type="number" id="duration-cooldown" min="1" value="30">
-            </div>
-            <div class="config-item">
-                <label for="count-cooldown">Count Cooldown (minutes):</label>
-                <input type="number" id="count-cooldown" min="1" value="30">
+                <label for="cooldown-minutes">Cooldown (minutes):</label>
+                <input type="number" id="cooldown-minutes" min="1" value="30">
             </div>
             <div class="config-item">
                 <label for="input-delay">Input Delay (seconds):</label>
@@ -54,10 +50,9 @@
                 <input type="number" id="max-session-minutes" min="1" max="1440" value="1440">
             </div>
             <div class="config-item">
-                <label for="max-session-videos">Max Videos per Session:</label>
+                <label for="max-session-videos">Max Count per Session:</label>
                 <input type="number" id="max-session-videos" min="1" max="100" value="100">
             </div>
-            <p class="hint">Longer or bigger sessions are trimmed down to these. Never more than 1440 minutes (24 hours) or 100 videos.</p>
             <button id="save-config">Save Configuration</button>
         </div>
 
@@ -70,7 +65,7 @@
                     <span class="switch-track"></span>
                 </label>
             </h2>
-            <p class="hint">Your own words, shown one at a time on the block screen.</p>
+            <p class="hint">Your own words, shown randomly on the block screen.</p>
             <div id="reminders-editor" hidden>
                 <textarea id="reminders-text" rows="5" placeholder="One reminder per line" aria-describedby="reminders-help"></textarea>
                 <div id="reminders-help" class="tag-help">

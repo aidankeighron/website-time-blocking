@@ -400,16 +400,14 @@ test('Clearing a numeric settings field before saving falls back to its default 
     loadOptionsPage();
     document.dispatchEvent(new Event('DOMContentLoaded'));
 
-    document.getElementById('duration-cooldown').value = '';
-    document.getElementById('count-cooldown').value = '';
+    document.getElementById('cooldown-minutes').value = '';
     document.getElementById('input-delay').value = '';
     document.getElementById('save-config').click();
 
     setTimeout(() => {
-        expect(store.durationCooldown).toBe(30);
-        expect(store.countCooldown).toBe(30);
+        expect(store.cooldownMinutes).toBe(30);
         expect(store.inputDelay).toBe(5);
-        expect(Number.isNaN(store.durationCooldown)).toBe(false);
+        expect(Number.isNaN(store.cooldownMinutes)).toBe(false);
         done();
     }, 0);
 });
@@ -421,14 +419,14 @@ test('Input Delay 0 is saved as 0, not replaced by the default', done => {
     document.dispatchEvent(new Event('DOMContentLoaded'));
 
     document.getElementById('input-delay').value = '0';
-    document.getElementById('duration-cooldown').value = '0'; // below min=1 -> raised to 1
+    document.getElementById('cooldown-minutes').value = '0'; // below min=1 -> raised to 1
     document.getElementById('save-config').click();
 
     setTimeout(() => {
         expect(store.inputDelay).toBe(0);
-        expect(store.durationCooldown).toBe(1);
+        expect(store.cooldownMinutes).toBe(1);
         expect(store.extensionDuration).toBeUndefined(); // moved to the Emergency Override section
-        expect(document.getElementById('duration-cooldown').value).toBe('1');
+        expect(document.getElementById('cooldown-minutes').value).toBe('1');
         done();
     }, 0);
 });

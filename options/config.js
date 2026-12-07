@@ -3,26 +3,21 @@
 
 function saveOptions() {
     // Fall back to the same defaults restoreOptions/background.js already use elsewhere when a
-    // field is cleared before saving — parseInt('') is NaN, and persisting NaN silently breaks
-    // every downstream `value * 60 * 1000` computation for that setting until the user notices
-    // and re-enters a number.
-    const durationCooldown = readIntSetting('duration-cooldown', 30, 1);
-    const countCooldown = readIntSetting('count-cooldown', 30, 1);
+    // field is cleared before saving: parseInt('') is NaN, and persisting NaN silently breaks
+    // every downstream `value * 60 * 1000` computation for that setting.
+    const cooldownMinutes = readIntSetting('cooldown-minutes', 30, 1);
     const inputDelay = readIntSetting('input-delay', 5, 0);
     // Show what was actually saved, so a corrected value is never a silent surprise.
-    document.getElementById('duration-cooldown').value = durationCooldown;
-    document.getElementById('count-cooldown').value = countCooldown;
+    document.getElementById('cooldown-minutes').value = cooldownMinutes;
     document.getElementById('input-delay').value = inputDelay;
     const maxSessionMinutes = clampSessionCap(document.getElementById('max-session-minutes').value, MAX_SESSION_MINUTES);
     const maxSessionVideos = clampSessionCap(document.getElementById('max-session-videos').value, MAX_SESSION_VIDEOS);
     document.getElementById('max-session-minutes').value = maxSessionMinutes;
     document.getElementById('max-session-videos').value = maxSessionVideos;
-    const targetSites = Array.from(document.querySelectorAll('#site-list li')).map(li => li.childNodes[0].textContent);
-    chrome.storage.local.set({ targetSites, durationCooldown, countCooldown, inputDelay, maxSessionMinutes, maxSessionVideos }, () => {
+    chrome.storage.local.set({ cooldownMinutes, inputDelay, maxSessionMinutes, maxSessionVideos }, () => {
         showStatus('Settings saved.');
     });
 }
-
 
 // --- Intervention Reminders ---
 // remindersEnabled (bool, default off) and reminders (string[]) in storage. The switch saves
