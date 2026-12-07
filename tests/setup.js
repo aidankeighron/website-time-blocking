@@ -75,6 +75,10 @@ mockFns['alarms.create'].mockResolvedValue(undefined);
 mockFns['alarms.clear'].mockResolvedValue(true);
 mockFns['alarms.getAll'].mockResolvedValue([]);
 
+// Site catalog: background.js reads globalThis.WTBSites (Chrome importScripts / Firefox
+// background.scripts load it in the browser).
+global.WTBSites = require('../sites.js');
+
 global.chrome = {
     runtime: {
         getURL: (path) => `chrome-extension://fakeid/${path}`,

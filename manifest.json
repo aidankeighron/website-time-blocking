@@ -16,7 +16,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_popup": "options.html"
+    "default_popup": "options.html?popup=1"
   },
   "options_page": "options.html",
   "content_scripts": [

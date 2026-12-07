@@ -1011,41 +1011,71 @@ function enqueueSessionOp(opFn) {
     return thisCall;
 }
 
-function checkAccess(tabId, url, domain) {
-    return enqueueSessionOp(() => checkAccessSerialized(tabId, url, domain));
+function checkAccess(tabId, url, domain, nav = {}) {
+    return enqueueSessionOp(() => checkAccessSerialized(tabId, url, domain, nav));
 }
 
-// Returns true if this call blocked/redirected the tab, false if access was allowed (the tab's
-// own navigation proceeds normally). Callers that re-run this against a tab already sitting on
-// prompt.html (see syncOtherPromptTabs) use the return value to know whether they still need to
-// actively navigate it forward — "allowed" alone doesn't move a tab that isn't mid-navigation.
-async function checkAccessSerialized(tabId, url, domain) {
-    // Reconcile span state from current reality before making the blocking decision.
-    await syncSpanStateSerialized(Date.now());
+// --- Access decision pipeline ---
+// checkAccessSerialized runs an ordered list of stage functions inside the single serialized
+// queue op. Each stage gets the shared context `ctx` and returns undefined (no decision, go on to
+// the next stage) or a decision, ALLOW or BLOCK, after doing its own redirect / side effects.
+// Stages share ctx.sessions / ctx.cooldowns (the objects read once in loadAccessContext) and may
+// mutate them, exactly like the single function body they were split out of.
+// Parallel specs edit only the stage function marked as theirs.
+const ALLOW = Object.freeze({ allow: true });
+const BLOCK = Object.freeze({ block: true });
 
-    // Fetch all session state
+// Per-site settings (spec 06 implements resolution against siteSettings + globalRules).
+const SITE_DEFAULTS = Object.freeze({ alwaysBlocked: true, linkBypass: false });
+// Owned by spec 06. Must work on unmigrated / empty storage.
+function resolveSiteSettings(domain, data) {
+    return { ...SITE_DEFAULTS };
+}
+
+// Owned by spec 00; pieces may ADD keys to the read list (04 cooldownMinutes, 03 overrideGrants, ...).
+// One storage read for the whole decision. `nav` = { transitionType, transitionQualifiers,
+// sourceUrl } (filled by spec 07; {} otherwise).
+async function loadAccessContext(tabId, url, domain, nav = {}) {
     const data = await chrome.storage.local.get([
         'activeSessions', 'cooldowns', 'countCooldown', 'durationCooldown',
         'scheduledLimits', 'scheduledUsage', 'scheduledSpanStart', 'scheduledSpanLastLiveness',
+        'siteSettings', 'globalRules',
     ]);
-    const sessions = data.activeSessions || {};
-    const cooldowns = data.cooldowns || {};
-    const scheduledLimits = data.scheduledLimits || [];
-    const scheduledUsage = data.scheduledUsage || {};
-    const spanStart = data.scheduledSpanStart ?? null;
-    const lastLiveness = data.scheduledSpanLastLiveness ?? null;
+    const catalog = globalThis.WTBSites || null;
+    return {
+        tabId, url, domain,
+        nav: nav || {},
+        data,
+        now: Date.now(),
+        sessions: data.activeSessions || {},
+        cooldowns: data.cooldowns || {},
+        scheduledLimits: data.scheduledLimits || [],
+        scheduledUsage: data.scheduledUsage || {},
+        spanStart: data.scheduledSpanStart ?? null,
+        lastLiveness: data.scheduledSpanLastLiveness ?? null,
+        site: resolveSiteSettings(domain, data),
+        catalogEntry: catalog ? catalog.lookup(domain) : null,
+    };
+}
 
-    if (WTB_DEBUG) console.log('[WTB DEBUG] checkAccessSerialized', { tabId, url, domain, activeSessions: sessions, cooldowns });
+// Owned by spec 00. Not a decision: any visit counts as browsing activity for morning blocking. If this visit is
+// the day's first, other target-site tabs left open overnight get swept to the block screen too;
+// this tab itself is handled by stageMorningBlock. Runs first so every visit is recorded, even
+// one a later emergency grant (stage 0) lets through.
+async function stageRecordActivity(ctx) {
+    if (await recordMorningActivity(ctx.now)) await sweepTabsForMorningBlock(ctx.tabId);
+    return undefined;
+}
 
-    const now = Date.now();
+// Owned by spec 03. Emergency grant active for this domain -> ALLOW (bypasses everything below).
+async function stageEmergencyGrant(ctx) {
+    return undefined;
+}
 
-    // Any visit counts as browsing activity for morning blocking. If this visit is the day's
-    // first, other target-site tabs left open overnight get swept to the block screen too; this
-    // tab itself is handled by the morning check below.
-    if (await recordMorningActivity(now)) await sweepTabsForMorningBlock(tabId);
-
-    // 0. Check scheduled limits (highest priority — a full block or an exhausted usage cap
-    // overrides even an active session; no session can bypass it).
+// Owned by spec 05. Scheduled limits (a full block or an exhausted usage cap overrides even an
+// active session).
+async function stageScheduledLimits(ctx) {
+    const { tabId, url, now, scheduledLimits, scheduledUsage, spanStart, lastLiveness } = ctx;
     if (scheduledLimits.length > 0) {
         const patternActiveMap = await buildHalfFullPatternMap(scheduledLimits, now);
         const blocking = checkScheduledLimits(scheduledLimits, scheduledUsage, spanStart, lastLiveness, now, patternActiveMap);
@@ -1055,16 +1085,37 @@ async function checkAccessSerialized(tabId, url, domain) {
                 `prompt.html?url=${encodeURIComponent(url)}&msg=SCHEDULED_LIMIT&limitId=${encodeURIComponent(entry.id)}`
             );
             await redirectToPrompt(tabId, promptUrl);
-            return true;
+            return BLOCK;
         }
     }
+    return undefined;
+}
 
-    // 0b. Morning blocking: same strength as a full-block scheduled limit (overrides any
-    // session) for the first minutes after the day's first browsing.
-    if (await getActiveMorningBlock(now)) {
-        await redirectToPrompt(tabId, morningBlockPromptUrl(url));
-        return true;
+// Owned by spec 00 (03 needs no change here: its grant check runs earlier, in stage 0).
+// Morning blocking: same strength as a full-block scheduled limit (overrides any session) for
+// the first minutes after the day's first browsing.
+async function stageMorningBlock(ctx) {
+    if (await getActiveMorningBlock(ctx.now)) {
+        await redirectToPrompt(ctx.tabId, morningBlockPromptUrl(ctx.url));
+        return BLOCK;
     }
+    return undefined;
+}
+
+// Owned by spec 06. Site mode "limits only" -> ALLOW + metered 'free' session.
+async function stageSiteMode(ctx) {
+    return undefined;
+}
+
+// Owned by spec 07. Eligible link-bypass arrival -> ALLOW via single_url session.
+async function stageLinkBypass(ctx) {
+    return undefined;
+}
+
+// Owned by spec 00 (04 swaps the cooldown-minutes reads; 06 adds the 'free' session case).
+// Active session (duration / count / single_url).
+async function stageActiveSession(ctx) {
+    const { tabId, url, domain, now, data, sessions, cooldowns } = ctx;
 
     // 1. Check Active Session (Priority over Cooldown for Unlimited)
     if (sessions[domain]) {
@@ -1084,16 +1135,16 @@ async function checkAccessSerialized(tabId, url, domain) {
 
                  const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&msg=Session%20Expired`);
                  await redirectToPrompt(tabId, promptUrl);
-                 return true;
+                 return BLOCK;
             } else if (now > endTime) {
                 // Expired -> Start Cooldown (Backdated to actual end time) -> Redirect
                 await endSessionAndStartCooldownInternal(domain, 'duration', endTime, isCooldownBypassOrigin(session.origin));
                 await syncSpanStateSerialized(now);
                 const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&msg=Time%20Up`);
                 await redirectToPrompt(tabId, promptUrl);
-                return true;
+                return BLOCK;
             }
-            return false; // Allow access
+            return ALLOW; // Allow access
 
         } else if (session.type === 'count') {
             // YouTube specific: Check video ID
@@ -1123,7 +1174,7 @@ async function checkAccessSerialized(tabId, url, domain) {
 
             // Check Expiry first
             if (session.cooldownEndTime && now > session.cooldownEndTime) {
-                 if (isKnownContent) return false; // Allow: already-granted content, cooldown already fully served
+                 if (isKnownContent) return ALLOW; // Allow: already-granted content, cooldown already fully served
 
                  delete sessions[domain];
                  await chrome.storage.local.set({ activeSessions: sessions });
@@ -1131,7 +1182,7 @@ async function checkAccessSerialized(tabId, url, domain) {
 
                  const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&msg=Session%20Expired`);
                  await redirectToPrompt(tabId, promptUrl);
-                 return true;
+                 return BLOCK;
             }
 
             // Check for inactivity (similar to unlimited) — but only when there's no cooldown
@@ -1141,7 +1192,7 @@ async function checkAccessSerialized(tabId, url, domain) {
             // "Session Expired" reset just because the user happened to be away longer than this
             // shorter, unrelated timeout — that would let a new video jump the remaining cooldown.
             if (!session.cooldownEndTime && now - (session.lastActive || session.startTime) > SESSION_INACTIVITY_TIMEOUT_MS) {
-                 if (isKnownContent) return false; // Allow: same already-granted content, just a stale timestamp
+                 if (isKnownContent) return ALLOW; // Allow: same already-granted content, just a stale timestamp
 
                  // Session Expired due to inactivity
                  delete sessions[domain];
@@ -1150,7 +1201,7 @@ async function checkAccessSerialized(tabId, url, domain) {
 
                  const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&msg=Session%20Expired`);
                  await redirectToPrompt(tabId, promptUrl);
-                 return true;
+                 return BLOCK;
             }
 
             if (videoId && !session.watchedVideoIds.includes(videoId)) {
@@ -1181,7 +1232,7 @@ async function checkAccessSerialized(tabId, url, domain) {
                     await syncSpanStateSerialized(now);
                     const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&msg=Limit%20Reached`);
                     await redirectToPrompt(tabId, promptUrl);
-                    return true;
+                    return BLOCK;
                 } else {
                      // Add to whitelist
                      session.watchedVideoIds.push(videoId);
@@ -1222,7 +1273,7 @@ async function checkAccessSerialized(tabId, url, domain) {
             // above) — resync so the span correctly closes even though this call still
             // allows access.
             await syncSpanStateSerialized(now);
-            return false; // Allow access
+            return ALLOW; // Allow access
         } else if (session.type === 'single_url') {
             if (checkSingleUrlMatch(url, session.targetUrl)) {
                  // Keep lastActive fresh so isSessionGrantingAccess's span-tracking-only
@@ -1230,7 +1281,7 @@ async function checkAccessSerialized(tabId, url, domain) {
                  session.lastActive = now;
                  sessions[domain] = session;
                  await chrome.storage.local.set({ activeSessions: sessions });
-                 return false; // Allow access
+                 return ALLOW; // Allow access
             } else {
                  // Navigated away. End this single_url session.
                  delete sessions[domain];
@@ -1239,10 +1290,17 @@ async function checkAccessSerialized(tabId, url, domain) {
 
                  const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&msg=Finished`);
                  await redirectToPrompt(tabId, promptUrl);
-                 return true;
+                 return BLOCK;
             }
         }
     }
+
+    return undefined;
+}
+
+// Owned by spec 00. Cooldown (no active session decided above).
+async function stageCooldown(ctx) {
+    const { tabId, url, domain, now, cooldowns } = ctx;
 
     // 2. Check Cooldown (If no active session)
     if (cooldowns[domain]) {
@@ -1253,7 +1311,7 @@ async function checkAccessSerialized(tabId, url, domain) {
             const minutesLeft = Math.ceil((endTime - now) / 60000);
             const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}&cooldown=${minutesLeft}`);
             await redirectToPrompt(tabId, promptUrl);
-            return true;
+            return BLOCK;
         } else {
             // Expired, clean up
             delete cooldowns[domain];
@@ -1261,10 +1319,45 @@ async function checkAccessSerialized(tabId, url, domain) {
         }
     }
 
-    // 3. No Session & No Cooldown -> Redirect to Prompt to Start
-    const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(url)}`);
-    await redirectToPrompt(tabId, promptUrl);
-    return true;
+    return undefined;
+}
+
+// Owned by spec 00. No session and no cooldown -> session picker. Always decides.
+async function stagePicker(ctx) {
+    const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(ctx.url)}`);
+    await redirectToPrompt(ctx.tabId, promptUrl);
+    return BLOCK;
+}
+
+const ACCESS_STAGES = [
+    stageRecordActivity,   // not a decision; records morning activity
+    stageEmergencyGrant,   // 03
+    stageScheduledLimits,  // 05
+    stageMorningBlock,
+    stageSiteMode,         // 06
+    stageLinkBypass,       // 07
+    stageActiveSession,
+    stageCooldown,
+    stagePicker,
+];
+
+// Returns true if this call blocked/redirected the tab, false if access was allowed (the tab's
+// own navigation proceeds normally). Callers that re-run this against a tab already sitting on
+// prompt.html (see syncOtherPromptTabs) use the return value to know whether they still need to
+// actively navigate it forward — "allowed" alone doesn't move a tab that isn't mid-navigation.
+// `nav` is optional (spec 07 passes webNavigation transition data).
+async function checkAccessSerialized(tabId, url, domain, nav = {}) {
+    // Reconcile span state from current reality before making the blocking decision.
+    await syncSpanStateSerialized(Date.now());
+
+    const ctx = await loadAccessContext(tabId, url, domain, nav);
+    if (WTB_DEBUG) console.log('[WTB DEBUG] checkAccessSerialized', { tabId, url, domain, activeSessions: ctx.sessions, cooldowns: ctx.cooldowns });
+
+    for (const stage of ACCESS_STAGES) {
+        const r = await stage(ctx);
+        if (r) return r.block === true;
+    }
+    return true; // unreachable: stagePicker always decides
 }
 
 function checkSingleUrlMatch(currentUrl, targetUrl) {
@@ -1619,16 +1712,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 });
 
+// --- Storage migrations ---
+// Named, idempotent, order-independent. Pieces APPEND entries with their fixed id; never
+// renumber, reorder or remove one. `run(data, reason)` gets a fresh full storage snapshot and
+// returns the keys to set (or nothing). Each migration's result and the updated
+// `migrationsDone` list are written in ONE storage.set, so a crash never leaves a migration
+// half-recorded. Rule for every reader: work before the migration ran (fall back to legacy keys).
+// On reason 'install' migrations still run and must write correct defaults for empty storage.
+const MIGRATIONS = [
+    // { id: '2.0-single-cooldown', run: async (data, reason) => ({ ...keysToSet }) }   // added by 04
+    // { id: '2.0-override-split',  run: ... }                                         // added by 03
+    // { id: '2.0-per-limit-spans', run: ... }                                         // added by 05
+];
+
+// Call inside enqueueSessionOp so it can't interleave with access checks. Ids already in
+// migrationsDone are skipped; unknown ids there (e.g. from a newer version) are kept untouched.
+// A migration that throws is not recorded and is retried next time; the rest still run.
+async function runMigrations(reason) {
+    for (const migration of MIGRATIONS) {
+        const data = await chrome.storage.local.get(null);
+        const done = Array.isArray(data.migrationsDone) ? data.migrationsDone : [];
+        if (done.includes(migration.id)) continue;
+        let result;
+        try {
+            result = await migration.run(data, reason);
+        } catch (e) {
+            console.error('[WTB] migration failed', migration.id, e);
+            continue;
+        }
+        await chrome.storage.local.set({ ...(result || {}), migrationsDone: [...done, migration.id] });
+    }
+}
+
 // Survive browser restarts / extension (re)installs: reconcile span state (this is what
 // bounds any downtime while the browser was fully closed — the liveness-tolerance formula in
 // computeUsedSeconds handles it automatically, no special-casing needed here) and alarms.
 chrome.runtime.onInstalled.addListener(async (details) => {
     await migrateOverrideSettings(details && details.reason).catch(() => {});
+    await enqueueSessionOp(() => runMigrations(details && details.reason)).catch(() => {});
     await syncSpanState(Date.now());
     await syncScheduledLimitAlarms();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
+    await enqueueSessionOp(() => runMigrations('startup')).catch(() => {});
     await syncSpanState(Date.now());
     await syncScheduledLimitAlarms();
     // Opening the browser is browsing activity too (morning blocking), even before any page
@@ -2064,4 +2191,12 @@ async function startSessionInternal(url, type, value, origin, originTabId) {
 
 function startSession(url, type, value, origin, originTabId) {
     return enqueueSessionOp(() => startSessionInternal(url, type, value, origin, originTabId));
+}
+
+// Test-only hooks (jest). Never defined in the browser.
+if (typeof jest !== 'undefined') {
+    globalThis.__wtbTest = {
+        ACCESS_STAGES, MIGRATIONS, runMigrations, resolveSiteSettings, SITE_DEFAULTS,
+        loadAccessContext, checkAccessSerialized, guardShortForm,
+    };
 }
