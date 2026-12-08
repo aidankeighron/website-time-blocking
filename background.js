@@ -1093,15 +1093,22 @@ const backstopInFlight = new Set();
 // to service-worker eviction: if the worker is alive to receive the event, it's alive to
 // process it; if it was evicted, pendingPromptTabs was already reset to empty and this function
 // is never even reached, since the event just flows through the normal fresh-navigation path.
-async function backstopPendingTab(tabId, url) {
+// `nav`: webNavigation context (spec 07) when called from onCommitted/onHistoryStateUpdated;
+// null when called from onUpdated. A link-bypass candidate seen only via onUpdated is left to
+// the webNavigation event (which carries the transition data), as in the onUpdated listener.
+async function backstopPendingTab(tabId, url, nav = null) {
     if (backstopInFlight.has(tabId)) return;
     const promptBases = await getPromptBases();
     if (promptBases.some(base => url.startsWith(base))) return; // arrived at prompt; nothing to backstop
+    if (!nav) {
+        if (!linkBypassSnapshot) await linkBypassSnapshotReady;
+        if (isLinkBypassCandidate(url, getDomain(url))) return;
+    }
 
     backstopInFlight.add(tabId);
     try {
         const domain = getDomain(url);
-        const blocked = domain ? await guardNavigation(tabId, url, domain) : null;
+        const blocked = domain ? await guardNavigation(tabId, url, domain, nav || {}) : null;
         if (blocked !== null) {
             if (WTB_DEBUG) console.log('[WTB DEBUG] backstopPendingTab: decision', { tabId, url, blocked });
             if (!blocked) pendingPromptTabs.delete(tabId);
@@ -1188,10 +1195,192 @@ async function guardShortForm(tabId, url, domain) {
 // The single per-navigation decision: short-form block first (applies everywhere), then the
 // normal target-site access check. Returns true if blocked, false if a target site was allowed,
 // null if the URL isn't something this extension manages at all.
-async function guardNavigation(tabId, url, domain) {
+// `nav` = webNavigation context for the link-bypass stage (spec 07); {} when unknown.
+async function guardNavigation(tabId, url, domain, nav = {}) {
     if (await guardShortForm(tabId, url, domain)) return true;
-    if (await isTargetSite(url)) return checkAccess(tabId, url, domain);
+    if (await isTargetSite(url)) return checkAccess(tabId, url, domain, nav);
     return null;
+}
+
+// --- Link bypass: navigation source tracking (spec 07) ---
+// A deep link (video/post/thread) opened FROM another, non-target website skips the session
+// picker and cooldown (stageLinkBypass). Hard blocks (emergency-free stages 1-4: short-form,
+// time limits, morning blocking) still apply. Decided only from top-frame
+// webNavigation.onCommitted data, never from document.referrer (pages can strip/forge it).
+//
+// Loophole review:
+// - Paste/type a deep link -> transition 'typed' (or from_address_bar qualifier) -> blocked.
+// - Bookmark -> 'auto_bookmark' -> blocked. Back/forward -> forward_back qualifier -> blocked.
+// - Reload of a bypassed page -> 'reload' -> blocked once its single_url session has ended
+//   (while it lasts, stageActiveSession allows the same item anyway).
+// - Thread opened from the site's own homepage -> same-domain source -> blocked.
+// - From another target site (YouTube -> Reddit thread) -> target source -> blocked.
+// - In-site SPA navigation (onHistoryStateUpdated) -> never grants (nav.kind 'history').
+// - Prerender swap (onReplaced), missing transition data, worker restart with no tab memory and
+//   no opener -> no source -> normal blocking (fail safe).
+// - Link shorteners / link shims (t.co, l.facebook.com, out.reddit.com, youtube.com/redirect,
+//   ...) are transparent: the page BEFORE them is the source, so facebook -> l.facebook.com ->
+//   youtube still counts as "from facebook". A page that client-redirected (google.com/url) is
+//   skipped the same way, unless it is itself on the target / a target site.
+// - From a search engine, chat app, email or news site -> bypass (intended).
+// - Accepted residual risk: a self-made link/redirect page on a non-target domain gets bypass.
+const LINK_SHORTENER_HOSTS = new Set(['t.co', 'l.facebook.com', 'lm.facebook.com', 'l.instagram.com', 'out.reddit.com']);
+const TAB_NAV_STORAGE_KEY = 'wtbTabNav';
+const TAB_NAV_MAX_TABS = 200;
+const TAB_NAV_MAX_ENTRIES = 4; // per tab, newest last
+
+// tabId -> [{ url }] of recent top-frame commits in that tab (extension pages included, so the
+// block screen itself is never mistaken for an external source). Mirrored to
+// chrome.storage.session so a suspended service worker keeps it.
+const tabSourceMemory = new Map();
+let tabSourceMemoryLoaded = !(chrome.storage && chrome.storage.session);
+const tabSourceMemoryReady = tabSourceMemoryLoaded ? Promise.resolve() : (async () => {
+    try {
+        const data = await chrome.storage.session.get(TAB_NAV_STORAGE_KEY);
+        const saved = (data && data[TAB_NAV_STORAGE_KEY]) || {};
+        for (const [id, entries] of Object.entries(saved)) {
+            const tabId = Number(id);
+            // Entries recorded by this worker before the read resolved are newer: keep them.
+            if (!tabSourceMemory.has(tabId) && Array.isArray(entries)) tabSourceMemory.set(tabId, entries);
+        }
+    } catch (e) {}
+    tabSourceMemoryLoaded = true;
+})();
+
+function persistTabSourceMemory() {
+    if (!(chrome.storage && chrome.storage.session)) return;
+    while (tabSourceMemory.size > TAB_NAV_MAX_TABS) tabSourceMemory.delete(tabSourceMemory.keys().next().value);
+    const obj = {};
+    for (const [tabId, entries] of tabSourceMemory) obj[tabId] = entries;
+    Promise.resolve()
+        .then(() => chrome.storage.session.set({ [TAB_NAV_STORAGE_KEY]: obj }))
+        .catch(() => {});
+}
+
+function forgetTabSource(tabId) {
+    if (tabSourceMemory.delete(tabId)) persistTabSourceMemory();
+}
+
+// Records a top-frame commit AFTER its bypass decision context was captured. A commit that is a
+// client redirect replaces the page that redirected (that page was only a hop).
+function recordTabCommit(tabId, url, qualifiers) {
+    const prev = tabSourceMemory.get(tabId) || [];
+    const entries = prev.slice();
+    if ((qualifiers || []).includes('client_redirect') && entries.length > 0) entries.pop();
+    if (!(entries.length > 0 && entries[entries.length - 1].url === url)) entries.push({ url });
+    while (entries.length > TAB_NAV_MAX_ENTRIES) entries.shift();
+    tabSourceMemory.delete(tabId); // re-insert: Map order = least recently used first
+    tabSourceMemory.set(tabId, entries);
+    persistTabSourceMemory();
+}
+
+function isLinkShortener(url) {
+    let u;
+    try { u = new URL(url); } catch { return false; }
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (LINK_SHORTENER_HOSTS.has(host)) return true;
+    return getDomain(url) === 'youtube.com' && /^\/redirect\/?$/.test(u.pathname);
+}
+
+// Same site: same getDomain, same catalog entry (aliases), or one a subdomain of the other.
+function isSameSiteDomain(a, b) {
+    if (!a || !b) return false;
+    if (a === b || a.endsWith('.' + b) || b.endsWith('.' + a)) return true;
+    const catalog = globalThis.WTBSites;
+    const ka = catalog ? catalog.keyFor(a) : null;
+    return !!ka && ka === catalog.keyFor(b);
+}
+
+// Builds the `nav` passed down to stageLinkBypass for a top-frame onCommitted. Reads tab memory
+// as it was BEFORE this commit (the caller records the commit afterwards).
+function buildCommitNav(details) {
+    const qualifiers = Array.isArray(details.transitionQualifiers) ? details.transitionQualifiers.slice() : [];
+    const chain = (tabSourceMemory.get(details.tabId) || []).map(e => e.url).reverse(); // newest first
+    return {
+        kind: 'commit',
+        transitionType: typeof details.transitionType === 'string' ? details.transitionType : null,
+        transitionQualifiers: qualifiers,
+        clientRedirect: qualifiers.includes('client_redirect'),
+        sourceUrl: chain[0] || null,
+        sourceChain: chain,
+    };
+}
+
+// The opener tab's current URL (a link opened in a new tab), or null.
+async function openerUrlOf(tabId) {
+    try {
+        const tab = await chrome.tabs.get(tabId);
+        if (!tab || tab.openerTabId == null) return null;
+        const opener = await chrome.tabs.get(tab.openerTabId);
+        return (opener && opener.url) || null;
+    } catch {
+        return null;
+    }
+}
+
+// Walks the source chain (newest first, then the opener) to the page the link was clicked on.
+// Returns true only if that page is an http(s) page on a different, non-target site. A page on
+// the same site or on any target site anywhere along the way rejects (even if it was a hop).
+async function isExternalLinkSource(ctx) {
+    const { tabId, domain, targetSites, nav } = ctx;
+    const promptBases = await getPromptBases();
+    const chain = (nav.sourceChain || []).slice();
+    let usedOpener = false;
+    for (let i = 0; ; i++) {
+        let src = chain[i];
+        if (src === undefined) {
+            if (usedOpener) return false;
+            usedOpener = true;
+            src = await openerUrlOf(tabId);
+            if (!src) return false;
+            chain.push(src);
+        }
+        if (/^about:blank/i.test(src)) continue; // initial document of a new tab / window.open
+        if (!/^https?:/i.test(src)) return false; // extension page, chrome://, file:, ...
+        if (promptBases.some(base => src.startsWith(base))) return false;
+        const srcDomain = getDomain(src);
+        if (!srcDomain) return false;
+        if (isSameSiteDomain(srcDomain, domain)) return false;
+        if (targetSites.some(t => isSameSiteDomain(srcDomain, t))) return false;
+        // Transparent hops: link shorteners, and the page a client redirect came from.
+        if (isLinkShortener(src)) continue;
+        if (i === 0 && !usedOpener && nav.clientRedirect) continue;
+        return true;
+    }
+}
+
+// Cheap in-memory copy of the settings that decide whether a URL is a link-bypass CANDIDATE
+// (site has link bypass on + URL is a catalog content page). onUpdated(loading) often fires
+// before onCommitted; for candidates it must not redirect to the picker before the transition
+// data arrives. Refreshed from storage.onChanged, re-read lazily after a worker restart.
+let linkBypassSnapshot = null;
+const linkBypassSnapshotReady = (async () => {
+    try {
+        const d = await chrome.storage.local.get(['targetSites', 'siteSettings', 'globalRules']);
+        if (!linkBypassSnapshot) linkBypassSnapshot = d || {};
+    } catch (e) {
+        if (!linkBypassSnapshot) linkBypassSnapshot = {};
+    }
+})();
+if (chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+        const keys = ['targetSites', 'siteSettings', 'globalRules'].filter(k => k in changes);
+        if (keys.length === 0) return;
+        const next = { ...(linkBypassSnapshot || {}) };
+        for (const k of keys) next[k] = changes[k].newValue;
+        linkBypassSnapshot = next;
+    });
+}
+
+function isLinkBypassCandidate(url, domain) {
+    const snap = linkBypassSnapshot;
+    const catalog = globalThis.WTBSites;
+    if (!snap || !catalog || !domain) return false;
+    const targets = Array.isArray(snap.targetSites) ? snap.targetSites : DEFAULT_TARGETS;
+    if (!targets.includes(domain)) return false;
+    if (!resolveSiteSettings(domain, snap).linkBypass) return false;
+    return catalog.classify(url) === 'content';
 }
 
 // Core navigation listener
@@ -1249,6 +1438,16 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
         return;
     }
 
+    // Spec 07: a link-bypass candidate (site has link bypass on, URL is a content page) is
+    // decided by onCommitted / onHistoryStateUpdated, which carry the transition data. Deciding
+    // here (often before the commit) would send an eligible link to the picker. Doesn't take the
+    // debounce lock, so the webNavigation event for this same nav key isn't swallowed.
+    if (!linkBypassSnapshot) await linkBypassSnapshotReady;
+    if (isLinkBypassCandidate(currentUrl, domain)) {
+        if (WTB_DEBUG) console.log('[WTB DEBUG] onUpdated: link-bypass candidate, deferring to webNavigation', { tabId, currentUrl });
+        return;
+    }
+
     // A rapid duplicate of an in-flight check for this SAME navigation. Sites fire many
     // onUpdated events per navigation (loading/complete, title, favicon, SPA route changes —
     // this is especially aggressive on Firefox and on the exact sites this extension targets),
@@ -1284,7 +1483,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 // all: Playwright's Juggler protocol in Firefox, and — via onHistoryStateUpdated below — SPA
 // route changes (pushState/replaceState) on target sites like YouTube search, video-to-video
 // navigation, and Reddit/Instagram in-app routing, none of which are full page navigations.
-async function handleWebNavigationEvent({ tabId, url, frameId }) {
+// `nav` (spec 07): link-bypass context built by the onCommitted wrapper below; {} for SPA
+// (onHistoryStateUpdated) navigations, which never grant link bypass.
+async function handleWebNavigationEvent({ tabId, url, frameId }, nav = {}) {
     if (WTB_DEBUG) console.log('[WTB DEBUG] handleWebNavigationEvent fired', { tabId, url, frameId });
     if (frameId !== 0) return;
     if (!url) return;
@@ -1298,7 +1499,7 @@ async function handleWebNavigationEvent({ tabId, url, frameId }) {
         // event here for a pending tab means our redirect lost the race — hand off to the real
         // access-check backstop instead of silently giving up.
         if (WTB_DEBUG) console.log('[WTB DEBUG] handleWebNavigationEvent: pending tab settled off prompt page', { tabId, url });
-        await backstopPendingTab(tabId, url);
+        await backstopPendingTab(tabId, url, nav || {});
         return;
     }
     if (pendingReplacementResolution.has(tabId)) {
@@ -1322,17 +1523,34 @@ async function handleWebNavigationEvent({ tabId, url, frameId }) {
     processingTabs.add(tabId);
     lastCheckedNavKey.set(tabId, navKey);
     try {
-        await guardNavigation(tabId, url, domain);
+        await guardNavigation(tabId, url, domain, nav || {});
     } finally {
         setTimeout(() => { processingTabs.delete(tabId); }, 1000);
     }
 }
 
-chrome.webNavigation.onCommitted.addListener(handleWebNavigationEvent);
+// Spec 07: every top-frame commit captures the tab's previous pages (the link-bypass source)
+// and is then recorded in tab memory, before the usual handling.
+async function handleCommittedEvent(details) {
+    if (!details || details.frameId !== 0 || !details.url) return handleWebNavigationEvent(details || {});
+    if (!tabSourceMemoryLoaded) await tabSourceMemoryReady;
+    const nav = buildCommitNav(details);
+    recordTabCommit(details.tabId, details.url, nav.transitionQualifiers);
+    return handleWebNavigationEvent(details, nav);
+}
+
+chrome.webNavigation.onCommitted.addListener(handleCommittedEvent);
 // onCommitted never fires for History API (pushState/replaceState) navigations — this is the
 // dedicated event for those, needed because YouTube/Reddit/Instagram are SPAs that change the
 // URL client-side (e.g. YouTube search, clicking between videos) without a full navigation.
-chrome.webNavigation.onHistoryStateUpdated.addListener(handleWebNavigationEvent);
+// Chrome reports a transitionType here too; it is ignored (an SPA route change is in-site and
+// never grants link bypass).
+chrome.webNavigation.onHistoryStateUpdated.addListener(details => handleWebNavigationEvent(details, { kind: 'history' }));
+
+// Tab memory cleanup (spec 07). Separate listeners: the onRemoved/onReplaced handlers below
+// belong to the redirect-race machinery.
+chrome.tabs.onRemoved.addListener(tabId => forgetTabSource(tabId));
+chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => forgetTabSource(removedTabId));
 
 // activeSessions and cooldowns are global objects in storage. Since we read, modify, and 
 // write them back entirely, concurrent operations across DIFFERENT domains can still clobber 
@@ -1542,8 +1760,41 @@ async function stageSiteMode(ctx) {
 }
 
 // Owned by spec 07. Eligible link-bypass arrival -> ALLOW via single_url session.
+// Runs after the hard blocks (stages 0-4: emergency, scheduled limits, morning blocking; short-
+// form ran before the pipeline), so it only skips the session picker and the cooldown (README
+// open question 2). Eligible only when ALL hold (see the loophole review above
+// LINK_SHORTENER_HOSTS):
+//   1. the site's resolved linkBypass is on (per site or global rule; catalog sites only),
+//   2. the URL is a catalog *content* page (never home/feed/other),
+//   3. a top-frame onCommitted with transitionType 'link' and neither forward_back nor
+//      from_address_bar (SPA history updates, onUpdated-only and onReplaced paths never qualify),
+//   4. the source page (tab memory, else the opener tab) is http(s), on another site, and that
+//      site is not a target site.
+// An existing duration/count session decides by itself (stageActiveSession), as does a
+// single_url session for this same item. Otherwise (no session, a single_url session for some
+// other item, or a stale free session) the grant replaces it with a single_url session for just
+// this item; leaving the item goes back through normal blocking (cooldown screen if a cooldown
+// is still running: the cooldown record is never touched). Billed to time limits like any
+// single_url session.
 async function stageLinkBypass(ctx) {
-    return undefined;
+    const { url, domain, now, sessions, site, nav } = ctx;
+    if (!site.linkBypass) return undefined;
+    if (!nav || nav.kind !== 'commit' || nav.transitionType !== 'link') return undefined;
+    const qualifiers = nav.transitionQualifiers || [];
+    if (qualifiers.includes('forward_back') || qualifiers.includes('from_address_bar')) return undefined;
+    const catalog = globalThis.WTBSites;
+    if (!catalog || catalog.classify(url) !== 'content') return undefined;
+
+    const existing = sessions[domain];
+    if (existing && (existing.type === 'duration' || existing.type === 'count')) return undefined;
+    if (existing && existing.type === 'single_url' && checkSingleUrlMatch(url, existing.targetUrl)) return undefined;
+
+    if (!(await isExternalLinkSource(ctx))) return undefined;
+
+    sessions[domain] = { type: 'single_url', origin: 'linkBypass', targetUrl: url, startTime: now, lastActive: now };
+    await chrome.storage.local.set({ activeSessions: sessions });
+    await syncSpanStateSerialized(now);
+    return ALLOW;
 }
 
 // Owned by spec 00 (04 swaps the cooldown-minutes reads; 06 adds the 'free' session case).
@@ -1808,43 +2059,23 @@ async function checkAccessSerialized(tabId, url, domain, nav = {}) {
     return true; // unreachable: stagePicker always decides
 }
 
+// Same item: identical URL, or the same catalog site (aliases such as youtu.be / old.reddit.com
+// included) and the same content id (sites.js contentId: YouTube video id incl. shorts/live/
+// youtu.be, Reddit post id, Instagram post/reel id, X status, ...). Query/slug differences don't
+// matter; anything without a content id (homepage, feed, unknown site) only matches itself.
 function checkSingleUrlMatch(currentUrl, targetUrl) {
     if (!currentUrl || !targetUrl) return false;
     if (currentUrl === targetUrl) return true;
-    try {
-        const curr = new URL(currentUrl);
-        const tgt = new URL(targetUrl);
-        if ((curr.hostname.includes('youtube.com') || curr.hostname.includes('youtu.be')) &&
-            (tgt.hostname.includes('youtube.com') || tgt.hostname.includes('youtu.be'))) {
-            const currVid = getYouTubeVideoId(currentUrl);
-            const tgtVid = getYouTubeVideoId(targetUrl);
-            if (currVid && tgtVid && currVid === tgtVid) return true;
-            return false;
-        }
-        if (curr.hostname.includes('reddit.com') && tgt.hostname.includes('reddit.com')) {
-            const currPath = curr.pathname.replace(/\/$/, "");
-            const tgtPath = tgt.pathname.replace(/\/$/, "");
-            const redditPostRegex = /\/r\/[\w-]+\/comments\/([\w]+)/;
-            const currMatch = currPath.match(redditPostRegex);
-            const tgtMatch = tgtPath.match(redditPostRegex);
-            if (currMatch && tgtMatch && currMatch[1] === tgtMatch[1]) return true;
-            return false;
-        }
-        if (curr.hostname.includes('instagram.com') && tgt.hostname.includes('instagram.com')) {
-            // Real Instagram post URLs commonly vary by query param (carousel index, tracking
-            // params) between loads of the SAME post — comparing the post ID out of the path
-            // (like the YouTube/Reddit branches above) instead of the full URL avoids treating
-            // that as "navigated away" and prematurely ending the session.
-            const igPostRegex = /\/(p|reel|tv)\/([\w-]+)/;
-            const currMatch = curr.pathname.match(igPostRegex);
-            const tgtMatch = tgt.pathname.match(igPostRegex);
-            if (currMatch && tgtMatch && currMatch[2] === tgtMatch[2]) return true;
-            return false;
-        }
-        return false;
-    } catch(e) {
-        return false;
-    }
+    const catalog = globalThis.WTBSites;
+    if (!catalog) return false;
+    const siteOf = u => {
+        const d = getDomain(u);
+        return d ? (catalog.keyFor(d) || d) : null;
+    };
+    const currSite = siteOf(currentUrl);
+    if (!currSite || currSite !== siteOf(targetUrl)) return false;
+    const currId = catalog.contentId(currentUrl);
+    return !!currId && currId === catalog.contentId(targetUrl);
 }
 
 function getYouTubeVideoId(url) {
@@ -2841,6 +3072,7 @@ function startSession(url, type, value, origin, originTabId) {
 if (typeof jest !== 'undefined') {
     globalThis.__wtbTest = {
         ACCESS_STAGES, MIGRATIONS, runMigrations, resolveSiteSettings, SITE_DEFAULTS,
+        checkSingleUrlMatch, isLinkBypassCandidate, isLinkShortener, isSameSiteDomain, tabSourceMemory,
         isSessionGrantingAccess, isSessionFreshlyActive,
         loadAccessContext, checkAccessSerialized, guardShortForm,
         cooldownMinutesOf,

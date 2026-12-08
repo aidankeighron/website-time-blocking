@@ -553,6 +553,10 @@ function followActiveSessionIfGranting(activeSessions, domain) {
             navigateToSite();
             return true;
         }
+    } else if (session.type === 'single_url' && session.origin === 'linkBypass') {
+        // Spec 07: a link-bypass grant belongs to the tab that followed the link. Following it
+        // here would navigate this tab to a different item, which ends that grant.
+        return false;
     } else if (session.type === 'single_url' || session.type === 'free') {
         // 'free' (spec 06): the site is limits-only. If it has since been set back to Always
         // blocked, the background drops the free session on this navigation and shows the picker.

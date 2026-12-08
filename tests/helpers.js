@@ -43,10 +43,23 @@ function fireMessage(message, sender = {}) {
     });
 }
 
-// Fire a webNavigation.onCommitted event.
-async function fireCommitted({ tabId, url, frameId = 0 }) {
+// Fire a webNavigation.onCommitted event. `transitionType` / `transitionQualifiers` are passed
+// only when given (older tests fire commits without them, like a browser lacking the data).
+async function fireCommitted({ tabId, url, frameId = 0, transitionType, transitionQualifiers }) {
     const handlers = global.__listeners__.onCommitted;
-    await Promise.all(handlers.map(fn => fn({ tabId, url, frameId })));
+    const details = { tabId, url, frameId };
+    if (transitionType !== undefined) details.transitionType = transitionType;
+    if (transitionQualifiers !== undefined) details.transitionQualifiers = transitionQualifiers;
+    await Promise.all(handlers.map(fn => fn(details)));
+}
+
+// Fire a webNavigation.onHistoryStateUpdated event (SPA route change).
+async function fireHistoryStateUpdated({ tabId, url, frameId = 0, transitionType, transitionQualifiers }) {
+    const handlers = global.__listeners__.onHistoryStateUpdated;
+    const details = { tabId, url, frameId };
+    if (transitionType !== undefined) details.transitionType = transitionType;
+    if (transitionQualifiers !== undefined) details.transitionQualifiers = transitionQualifiers;
+    await Promise.all(handlers.map(fn => fn(details)));
 }
 
 // Fire an alarm event.
@@ -135,6 +148,7 @@ module.exports = {
     fireRemoved,
     fireReplaced,
     fireCommitted,
+    fireHistoryStateUpdated,
     fireMessage,
     fireAlarm,
     fireInstalled,
