@@ -1,5 +1,10 @@
 // Bootstrap: runs after options/*.js (see options.html and tests/options-scripts.js).
-if (/[?&]popup=1/.test(location.search)) document.documentElement.classList.add('is-popup');
+// Desktop toolbar popup gets the fixed 520x600 box (options.css). Mobile browsers (Firefox Android)
+// show the page full screen, so they keep the normal responsive layout. Never decide this with a
+// CSS width query: a popup's viewport is its own width, so the query would match inside the popup.
+if (/[?&]popup=1/.test(location.search) && !/Android|Mobi/i.test(navigator.userAgent)) {
+    document.documentElement.classList.add('is-popup');
+}
 
 document.addEventListener('DOMContentLoaded', () => {
     initTabs();

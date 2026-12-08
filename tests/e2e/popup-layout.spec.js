@@ -18,6 +18,7 @@ async function measure(page) {
             bodyW: Math.round(r(document.body).width),
             panelsW: Math.round(r(panels).width),
             panelsH: Math.round(r(panels).height),
+            panelScrolls: panels.scrollHeight > panels.clientHeight,
             // A positive value means content is wider than its box (horizontal overflow).
             panelOverflowX: panels.scrollWidth - panels.clientWidth,
             overflowingTabTitles: Array.from(document.querySelectorAll('.tab-t, .tab-s'))
@@ -29,7 +30,9 @@ async function measure(page) {
 
 test('popup is the same fixed size on every tab and nothing overflows', async ({ context, extCtx }) => {
     const page = await context.newPage();
-    await page.setViewportSize({ width: 800, height: 600 });
+    // A real popup's viewport equals its own width, so also test with narrow viewports.
+    for (const vw of [300, 520, 800]) {
+    await page.setViewportSize({ width: vw, height: 600 });
     await page.goto(`${extCtx.extensionUrl}/options.html?popup=1`);
     await page.waitForSelector('.tab');
 
@@ -42,7 +45,7 @@ test('popup is the same fixed size on every tab and nothing overflows', async ({
 
     const first = seen[TABS[0]];
     expect(first.popupClass).toBe(true);
-    expect(first.htmlW).toBe(480);
+    expect(first.htmlW).toBe(520);
     expect(first.htmlH).toBe(600);
     for (const tab of TABS) {
         const m = seen[tab];
@@ -51,6 +54,8 @@ test('popup is the same fixed size on every tab and nothing overflows', async ({
             panelsW: first.panelsW, panelsH: first.panelsH, tabsBottom: first.tabsBottom,
             panelOverflowX: 0, overflowingTabTitles: [],
         });
+        expect(m.panelScrolls || tab !== 'sites').toBe(true);
+    }
     }
     await page.close();
 });
@@ -76,6 +81,6 @@ test('full-page settings (no ?popup) keep a centred container, not the popup box
     await page.waitForSelector('.tab');
     const m = await measure(page);
     expect(m.popupClass).toBe(false);
-    expect(m.htmlW).toBeGreaterThan(480);
+    expect(m.htmlW).toBeGreaterThan(520);
     await page.close();
 });

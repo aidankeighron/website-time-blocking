@@ -10,9 +10,7 @@ const rule = (sel) => {
 
 test('popup has one fixed width and height', () => {
     const r = rule('html.is-popup, html.is-popup body');
-    expect(r).toMatch(/width:\s*480px/);
-    expect(r).toMatch(/min-width:\s*480px/);
-    expect(r).toMatch(/max-width:\s*480px/);
+    expect(r).toMatch(/width:\s*520px/);
     expect(r).toMatch(/height:\s*600px/);
 });
 
@@ -22,8 +20,14 @@ test('only the panel area scrolls, with a reserved scrollbar gutter', () => {
     expect(r).toMatch(/scrollbar-gutter:\s*stable/);
 });
 
-test('narrow screens (Firefox Android) switch the fixed box off', () => {
-    expect(css).toMatch(/@media \(max-width: 480px\)[\s\S]*html\.is-popup[\s\S]*height:\s*auto/);
+test('no viewport-width media query can touch the popup box', () => {
+    // A popup's viewport equals its own width, so such a query would match inside the popup.
+    const queries = css.match(/@media[^{]*\{[\s\S]*?\n\}/g) || [];
+    for (const q of queries) expect(q).not.toMatch(/is-popup/);
+});
+
+test('mobile browsers are excluded in JS, not CSS', () => {
+    expect(fs.readFileSync(path.join(__dirname, '..', 'options.js'), 'utf8')).toMatch(/Android\|Mobi/);
 });
 
 test('the manifest opens the popup with ?popup=1 and options.js adds the class', () => {
