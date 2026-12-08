@@ -248,14 +248,14 @@ describe('background foundation', () => {
         test('loadAccessContext attaches resolved site settings and catalog entry', async () => {
             setStorage({ siteSettings: { 'youtube.com': { alwaysBlocked: false } }, globalRules: { alwaysBlocked: 'off' } });
             const ctx = await T.loadAccessContext(1, 'https://www.youtube.com/', 'youtube.com');
-            expect(ctx.site).toEqual({ alwaysBlocked: true, linkBypass: false }); // stub until spec 06
+            expect(ctx.site).toEqual({ alwaysBlocked: false, linkBypass: false }); // resolved by spec 06
             expect(ctx.catalogEntry.name).toBe('YouTube');
             expect(ctx.nav).toEqual({});
             expect(ctx.data.siteSettings).toBeDefined();
         });
     });
 
-    test('resolveSiteSettings stub returns a fresh copy of the defaults', () => {
+    test('resolveSiteSettings returns a fresh copy of the defaults', () => {
         const a = T.resolveSiteSettings('youtube.com', {});
         a.alwaysBlocked = false;
         expect(T.resolveSiteSettings('youtube.com', {})).toEqual({ alwaysBlocked: true, linkBypass: false });

@@ -32,6 +32,28 @@
             <ul id="site-list"></ul>
         </div>
 
+        <div class="section" id="global-rules">
+            <h2>Rules for Every Site</h2>
+            <div class="rule-block">
+                <span class="rule-title" id="rule-alwaysBlocked-label">Ask before opening</span>
+                <div class="seg rule-seg" role="radiogroup" aria-labelledby="rule-alwaysBlocked-label">
+                    <label class="seg-opt"><input type="radio" name="rule-alwaysBlocked" value="perSite" checked>Per site</label>
+                    <label class="seg-opt"><input type="radio" name="rule-alwaysBlocked" value="on">Force on</label>
+                    <label class="seg-opt"><input type="radio" name="rule-alwaysBlocked" value="off">Force off</label>
+                </div>
+                <p class="hint">On: every visit asks how long you want to stay. Off: the site is free to use and is only blocked during time limits.</p>
+            </div>
+            <div class="rule-block">
+                <span class="rule-title" id="rule-linkBypass-label">Skip the prompt for direct links</span>
+                <div class="seg rule-seg" role="radiogroup" aria-labelledby="rule-linkBypass-label">
+                    <label class="seg-opt"><input type="radio" name="rule-linkBypass" value="perSite" checked>Per site</label>
+                    <label class="seg-opt"><input type="radio" name="rule-linkBypass" value="on">Force on</label>
+                    <label class="seg-opt"><input type="radio" name="rule-linkBypass" value="off">Force off</label>
+                </div>
+                <p class="hint">Opening a specific post or video from search or a chat skips the prompt. The homepage still asks. Only works on supported sites such as YouTube, Reddit and Instagram.</p>
+            </div>
+        </div>
+
         </section>
 
         <section class="panel" role="tabpanel" id="panel-config" aria-labelledby="tab-config" hidden>
@@ -359,6 +381,7 @@
         <div id="status"></div>
     </div>
     <script src="reminders.js"></script>
+    <script src="sites.js"></script>
     <script src="options/common.js"></script>
     <script src="options/sites.js"></script>
     <script src="options/config.js"></script>

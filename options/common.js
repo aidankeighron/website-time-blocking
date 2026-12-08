@@ -104,3 +104,37 @@ function initTabs() {
     window.addEventListener('hashchange', () => selectTab(initialTab(), false));
     selectTab(initialTab(), false);
 }
+
+
+// --- Per-site settings (spec 06) ---
+// Copy of background.js resolveSiteSettings: siteSettings[domain] = { alwaysBlocked, linkBypass }
+// (missing = defaults); globalRules = { alwaysBlocked, linkBypass }, each 'perSite' | 'on' | 'off',
+// where 'on'/'off' wins over every site's own value.
+const SITE_DEFAULTS = Object.freeze({ alwaysBlocked: true, linkBypass: false });
+const GLOBAL_RULE_KEYS = ['alwaysBlocked', 'linkBypass'];
+
+function siteSupportsLinkBypass(domain) {
+    return typeof WTBSites !== 'undefined' && !!WTBSites.supportsLinkBypass(domain);
+}
+
+function ownSiteSettings(domain, siteSettings) {
+    const stored = (siteSettings && siteSettings[domain]) || {};
+    const own = { ...SITE_DEFAULTS };
+    for (const k of Object.keys(SITE_DEFAULTS)) if (typeof stored[k] === 'boolean') own[k] = stored[k];
+    return own;
+}
+
+function globalRuleOf(globalRules, key) {
+    const v = globalRules && globalRules[key];
+    return v === 'on' || v === 'off' ? v : 'perSite';
+}
+
+function resolveSiteSettings(domain, data) {
+    const d = data || {};
+    const own = ownSiteSettings(domain, d.siteSettings);
+    const g = k => { const r = globalRuleOf(d.globalRules, k); return r === 'on' ? true : r === 'off' ? false : own[k]; };
+    return {
+        alwaysBlocked: g('alwaysBlocked'),
+        linkBypass: g('linkBypass') && siteSupportsLinkBypass(domain),
+    };
+}

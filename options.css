@@ -825,3 +825,57 @@ html.is-popup body { box-sizing: border-box; min-height: 0; padding: var(--space
     background-color: var(--accent);
     color: var(--foreground);
 }
+
+/* --- Sites tab: site rows + Rules for Every Site (spec 06) --- */
+/* Grid so the domain stays the row's first child: domain / sub-label on the left, the switch on
+   the right spanning both lines, the expandable extras full width underneath. */
+#site-list li.site-li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--space-6);
+    row-gap: 2px;
+    align-items: center;
+    padding: var(--space-6) var(--space-6) var(--space-6) var(--space-8);
+    cursor: pointer;
+}
+.site-li .site-main { grid-column: 1; grid-row: 1; font-weight: bold; overflow-wrap: anywhere; outline: none; }
+.site-li .site-main:focus-visible { outline: var(--border-accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.site-li .site-main::after {
+    content: "";
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-left: var(--space-5);
+    border-right: 2px solid var(--alt-foreground-neutral);
+    border-bottom: 2px solid var(--alt-foreground-neutral);
+    transform: translateY(-3px) rotate(45deg);
+    transition: transform var(--transition-base);
+}
+.site-li.open .site-main::after { transform: translateY(0) rotate(-135deg); }
+.site-li .site-sub { grid-column: 1; grid-row: 2; font-size: var(--font-size-xs); color: var(--alt-foreground-neutral); }
+.site-li > .switch { grid-column: 2; grid-row: 1 / span 2; }
+.site-li .site-extra {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-6);
+    margin-top: var(--space-6);
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--background);
+    cursor: default;
+    font-size: var(--font-size-sm);
+}
+.site-li .site-extra[hidden] { display: none; }
+.site-li .site-extra .toggle-row { width: 100%; margin-bottom: 0; }
+/* The default unchecked track is the row's own grey; inside a row it needs the page background. */
+.site-li .switch-track { background-color: var(--background); }
+.switch:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
+.switch input:disabled { cursor: not-allowed; }
+
+.rule-block { margin-bottom: var(--space-6); }
+.rule-title { display: block; font-weight: bold; margin-bottom: var(--space-5); }
+.rule-seg { margin-bottom: var(--space-5); }
+.rule-seg .seg-opt { flex: 1; text-align: center; }
+.rule-block .hint { margin-top: 0; }

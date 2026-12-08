@@ -445,7 +445,7 @@ function refreshSessionLiveness(domain, now = Date.now()) {
         const data = await chrome.storage.local.get('activeSessions');
         const sessions = data.activeSessions || {};
         const session = sessions[domain];
-        if (!session || (session.type !== 'count' && session.type !== 'single_url')) return;
+        if (!session || (session.type !== 'count' && session.type !== 'single_url' && session.type !== 'free')) return;
         // A count session whose cooldown has fully run out is over: open tabs left on its
         // already-granted videos must not keep reviving it, or the session (and its X/N
         // count) never resets and a brand-new video tab inherits it indefinitely.
@@ -791,6 +791,14 @@ function isSessionGrantingAccess(session, now = Date.now()) {
         if (session.cooldownEndTime && now > session.cooldownEndTime) return false;
         const lastActive = session.lastActive || session.startTime;
         return (now - lastActive) <= SESSION_INACTIVITY_TIMEOUT_MS;
+    }
+
+    if (session.type === 'free') {
+        // Spec 06 (limits-only site). No end and no picker choice behind it, so only real
+        // heartbeat / navigation evidence bills time: strict SPAN_TOLERANCE_MS, not the 2 h
+        // inactivity leniency (a hidden or closed tab stops billing within the tolerance).
+        const lastActive = session.lastActive || session.startTime;
+        return (now - lastActive) <= SPAN_TOLERANCE_MS;
     }
 
     if (session.type === 'single_url') {
@@ -1351,11 +1359,24 @@ function checkAccess(tabId, url, domain, nav = {}) {
 const ALLOW = Object.freeze({ allow: true });
 const BLOCK = Object.freeze({ block: true });
 
-// Per-site settings (spec 06 implements resolution against siteSettings + globalRules).
+// Per-site settings (spec 06). siteSettings[domain] = { alwaysBlocked, linkBypass } (missing =
+// SITE_DEFAULTS); globalRules = { alwaysBlocked, linkBypass }, each 'perSite' (default) | 'on' |
+// 'off', and a global 'on'/'off' wins over every site's own value. Copy in options/common.js.
 const SITE_DEFAULTS = Object.freeze({ alwaysBlocked: true, linkBypass: false });
-// Owned by spec 06. Must work on unmigrated / empty storage.
+// Owned by spec 06. Pure; must work on unmigrated / empty storage (absent = today's behaviour).
 function resolveSiteSettings(domain, data) {
-    return { ...SITE_DEFAULTS };
+    const d = data || {};
+    const siteSettings = (d.siteSettings && typeof d.siteSettings === 'object') ? d.siteSettings : {};
+    const globalRules = (d.globalRules && typeof d.globalRules === 'object') ? d.globalRules : {};
+    const stored = siteSettings[domain] || {};
+    const own = { ...SITE_DEFAULTS };
+    for (const k of Object.keys(SITE_DEFAULTS)) if (typeof stored[k] === 'boolean') own[k] = stored[k];
+    const g = k => globalRules[k] === 'on' ? true : globalRules[k] === 'off' ? false : own[k];
+    const catalog = globalThis.WTBSites || null;
+    return {
+        alwaysBlocked: g('alwaysBlocked'),
+        linkBypass: !!(g('linkBypass') && catalog && catalog.supportsLinkBypass(domain)),
+    };
 }
 
 // Owned by spec 04. A cooldown length in minutes: a positive integer (numeric strings accepted,
@@ -1499,9 +1520,25 @@ async function stageMorningBlock(ctx) {
     return undefined;
 }
 
-// Owned by spec 06. Site mode "limits only" -> ALLOW + metered 'free' session.
+// Owned by spec 06. Site mode "limits only" (Always blocked off, after global rules) -> ALLOW +
+// metered 'free' session. Hard blocks (stages 0-4) already ran, so the site is only stopped by
+// time limits / morning blocking / short-form. The 'free' session has no end: it bills
+// scheduled-limit spans only while content.js heartbeats keep lastActive within
+// SPAN_TOLERANCE_MS (see isSessionGrantingAccess). Any other session on the domain is replaced
+// (the user chose free mode; its timers/count no longer apply). A leftover cooldown is ignored,
+// not deleted: if the site goes back to Always blocked it still applies while unexpired.
 async function stageSiteMode(ctx) {
-    return undefined;
+    const { domain, now, sessions, site } = ctx;
+    if (site.alwaysBlocked) return undefined;
+    const prev = sessions[domain];
+    if (prev && prev.type === 'free') {
+        prev.lastActive = now;
+    } else {
+        sessions[domain] = { type: 'free', origin: 'limitsOnly', startTime: now, lastActive: now };
+    }
+    await chrome.storage.local.set({ activeSessions: sessions });
+    await syncSpanStateSerialized(now);
+    return ALLOW;
 }
 
 // Owned by spec 07. Eligible link-bypass arrival -> ALLOW via single_url session.
@@ -1513,6 +1550,15 @@ async function stageLinkBypass(ctx) {
 // Active session (duration / count / single_url).
 async function stageActiveSession(ctx) {
     const { tabId, url, domain, now, data, sessions, cooldowns } = ctx;
+
+    // Spec 06: a 'free' session only exists while the site is limits-only (stageSiteMode allows
+    // before this stage). Reaching here with one means the site is Always blocked again: drop
+    // it and continue to the cooldown / picker as if there were no session.
+    if (sessions[domain] && sessions[domain].type === 'free') {
+        delete sessions[domain];
+        await chrome.storage.local.set({ activeSessions: sessions });
+        await syncSpanStateSerialized(now);
+    }
 
     // 1. Check Active Session (Priority over Cooldown for Unlimited)
     if (sessions[domain]) {
@@ -2795,6 +2841,7 @@ function startSession(url, type, value, origin, originTabId) {
 if (typeof jest !== 'undefined') {
     globalThis.__wtbTest = {
         ACCESS_STAGES, MIGRATIONS, runMigrations, resolveSiteSettings, SITE_DEFAULTS,
+        isSessionGrantingAccess, isSessionFreshlyActive,
         loadAccessContext, checkAccessSerialized, guardShortForm,
         cooldownMinutesOf,
         resolveOverrideSettings, getOverrideStatus, useEmergencyOverride, endEmergencyGrant,

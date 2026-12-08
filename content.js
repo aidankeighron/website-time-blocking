@@ -103,7 +103,8 @@
             return;
         }
 
-        if (!session) {
+        // 'free' = limits-only site (spec 06): nothing to count down, only the heartbeat runs.
+        if (!session || session.type === 'free') {
             overlay.style.display = 'none';
             return;
         }

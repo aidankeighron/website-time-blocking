@@ -553,7 +553,9 @@ function followActiveSessionIfGranting(activeSessions, domain) {
             navigateToSite();
             return true;
         }
-    } else if (session.type === 'single_url') {
+    } else if (session.type === 'single_url' || session.type === 'free') {
+        // 'free' (spec 06): the site is limits-only. If it has since been set back to Always
+        // blocked, the background drops the free session on this navigation and shows the picker.
         navigateToSite();
         return true;
     }
