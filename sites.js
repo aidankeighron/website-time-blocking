@@ -189,7 +189,58 @@
         return !!(entry && entry.content && entry.content.length > 0);
     }
 
-    const api = { SITES, lookup, keyFor, classify, contentId, isCountable, supportsLinkBypass };
+    // --- SHORT_FORM_HIDE (spec 08) ---------------------------------------------------------
+    // Cosmetic hiding of short-form entry points inside pages, per short-form kind. `css` are plain
+    // selectors hidden with display:none (several strategies so one markup change does not break
+    // all of them). `observer` rules need a text/path check, so shortform-hide.js evaluates them
+    // in a MutationObserver: { selector, text?: RegExp (element text must match), path?: string
+    // (location.pathname must start with it) }. Selectors written from the sites' markup as of
+    // 2026-12; verify live in a browser and prune any that match nothing.
+    const SHORT_FORM_HIDE = {
+        youtubeShorts: {
+            hosts: ['youtube.com'],
+            css: [
+                'ytd-guide-entry-renderer:has(a[title="Shorts"])',
+                'ytd-mini-guide-entry-renderer[aria-label="Shorts"]',
+                'ytd-reel-shelf-renderer',
+                'ytd-rich-shelf-renderer[is-shorts]',
+                'ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])',
+                'ytd-video-renderer:has(a[href^="/shorts/"])',
+                'ytd-grid-video-renderer:has(a[href^="/shorts/"])',
+                'ytd-rich-item-renderer:has(a[href^="/shorts/"])',
+                'grid-shelf-view-model:has(a[href^="/shorts/"])',
+                'ytm-shorts-lockup-view-model',
+                'yt-tab-shape[tab-title="Shorts"]',
+                'ytm-reel-shelf-renderer',
+                'ytm-pivot-bar-item-renderer:has(.pivot-shorts)',
+                'ytm-video-with-context-renderer:has(a[href^="/shorts/"])',
+                'ytm-rich-section-renderer:has(ytm-reel-shelf-renderer)',
+            ],
+            observer: [{ selector: 'yt-chip-cloud-chip-renderer', text: /^\s*Shorts\s*$/i }],
+        },
+        instagramReels: {
+            hosts: ['instagram.com'],
+            css: [
+                'a[href="/reels/"]',
+                'a[href^="/reels/"]',
+                'a:has(svg[aria-label="Reels"])',
+                'a[href$="/reels/"]',
+            ],
+            observer: [{ selector: 'a[href^="/reel/"]', path: '/explore' }],
+        },
+        facebookReels: {
+            hosts: ['facebook.com'],
+            css: [
+                'a[href*="/reel/"]',
+                'a[aria-label="Reels"]',
+                '[aria-label="Reels"][role="region"]',
+                'a[href*="/reels/"]',
+            ],
+            observer: [],
+        },
+    };
+
+    const api = { SITES, SHORT_FORM_HIDE, lookup, keyFor, classify, contentId, isCountable, supportsLinkBypass };
     root.WTBSites = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

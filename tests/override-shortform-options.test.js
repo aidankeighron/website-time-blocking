@@ -115,3 +115,20 @@ describe('Block Short-Form Content', () => {
         expect(store.shortFormBlock).toEqual({ tiktok: false, youtubeShorts: true });
     });
 });
+
+describe('Shorts tab: hide-links switches', () => {
+    test('hide row only shows when blocking is on; defaults to hiding', () => {
+        setup({ shortFormBlock: { youtubeShorts: true } });
+        expect(document.getElementById('sf-hide-row-youtubeShorts').hidden).toBe(false);
+        expect(document.getElementById('sf-hide-row-instagramReels').hidden).toBe(true);
+        expect(document.querySelector('.sf-hide-toggle[data-kind="youtubeShorts"]').checked).toBe(true);
+    });
+
+    test('turning hide off saves shortFormHide[kind] = false', () => {
+        setup({ shortFormBlock: { youtubeShorts: true } });
+        const cb = document.querySelector('.sf-hide-toggle[data-kind="youtubeShorts"]');
+        cb.checked = false;
+        cb.dispatchEvent(new Event('change'));
+        expect(store.shortFormHide).toEqual({ youtubeShorts: false });
+    });
+});

@@ -691,3 +691,6 @@ html.is-popup body { box-sizing: border-box; min-height: 0; padding: var(--space
 .tab-s { font-size: 10px; font-weight: normal; color: var(--alt-foreground-neutral); }
 .tab[aria-selected="true"] .tab-s { color: var(--foreground); }
 .panel[hidden] { display: none; }
+
+.sub-row { margin-left: var(--space-8); padding-left: var(--space-6); border-left: 2px solid var(--alt-background); color: var(--alt-foreground-neutral); }
+.sub-row[hidden] { display: none; }
