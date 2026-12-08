@@ -108,8 +108,8 @@ function hfParseFirestoreDoc(doc) {
     return result;
 }
 
-// Dedupes concurrent refresh attempts — several buildHalfFullPatternMap calls (navigations,
-// alarms, caps) can call hfGetValidToken at once with an expired token; without this each call independently hits
+// Dedupes concurrent refresh attempts — buildHalfFullPatternMap can call hfGetValidToken for
+// several patterns at once with an expired token; without this each call independently hits
 // the refresh endpoint and independently writes the result, racing each other.
 let hfTokenRefreshInFlight = null;
 
@@ -1844,14 +1844,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             .catch(() => sendResponse({}));
         return true;
     } else if (message.action === 'halfFullAuthChanged') {
-        // Clear the task cache so the next check fetches fresh data.
-        chrome.storage.local.remove('halfFullTaskCache').finally(() => sendResponse({}));
+        // Clear the task cache (and expire the pattern list) so the next check fetches fresh data.
+        chrome.storage.local.remove(['halfFullTaskCache', 'halfFullPatternsFetchedAt']).finally(() => sendResponse({}));
         return true;
     } else if (message.action === 'refreshHalfFullCache') {
         // "Check again" button on a Half-Full-conditional block screen — clear the cache so the
         // navigation that follows re-fetches today's tasks instead of reusing the up-to-2-minute-
         // old cached result.
-        chrome.storage.local.remove('halfFullTaskCache').finally(() => sendResponse({}));
+        chrome.storage.local.remove(['halfFullTaskCache', 'halfFullPatternsFetchedAt']).finally(() => sendResponse({}));
         return true;
     } else if (message.action === 'getOverrideStatus') {
         getOverrideStatus(Date.now())

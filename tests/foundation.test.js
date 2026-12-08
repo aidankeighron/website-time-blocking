@@ -144,6 +144,9 @@ describe('background foundation', () => {
     });
 
     describe('runMigrations', () => {
+        // These test the runner itself, so drop the real registered migrations (04, 03, 05 ...).
+        beforeEach(() => { T.MIGRATIONS.length = 0; });
+
         test('runs each migration once, in order, writing result + migrationsDone together', async () => {
             const calls = [];
             T.MIGRATIONS.push(
