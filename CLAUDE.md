@@ -28,3 +28,11 @@ Run from the project root:
 ### Firefox submission note
 AMO requires the zip to contain files at the root (no wrapper folder) and the manifest
 must be named `manifest.json`. `build.ps1` handles both automatically.
+
+## Testing
+- `npm test` runs the jest unit tests (jsdom: no real layout).
+- `npm run test:e2e` runs the real-browser Playwright suite. Layout bugs (popup size, overflow)
+  can only be caught here: see `tests/e2e/popup-layout.spec.js`. If the installed Chromium
+  revision differs from Playwright's default, set `WTB_CHROME_PATH` to a Chromium binary. On a
+  machine without a display, wrap it: `xvfb-run -a npm run test:e2e:chrome`.
+- `count session sync` in `session-sync.spec.js` is timing-flaky (it was already before v2.0).

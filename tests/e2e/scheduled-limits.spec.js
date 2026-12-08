@@ -92,7 +92,7 @@ test('Adding a full-block (0 min) scheduled limit for today via the UI blocks th
     test.skip(browserName === 'firefox', 'options page not navigable via Playwright/Firefox');
     const today = new Date().getDay();
 
-    await page.goto(`${extCtx.extensionUrl}/options.html`);
+    await page.goto(`${extCtx.extensionUrl}/options.html#limits`);
     await addScheduledLimit(page, today, '00:00', '23:59', 0);
 
     await expect(page.locator('#scheduled-limit-list')).toContainText(DAY_FULL_NAMES[today]);
@@ -122,7 +122,7 @@ test('Scheduled limit for a different day does not block access today', async ({
     const today = new Date().getDay();
     const notToday = (today + 1) % 7;
 
-    await page.goto(`${extCtx.extensionUrl}/options.html`);
+    await page.goto(`${extCtx.extensionUrl}/options.html#limits`);
     await addScheduledLimit(page, notToday, '00:00', '23:59', 0);
 
     await expect(page.locator('#scheduled-limit-list')).toContainText(DAY_FULL_NAMES[notToday]);
@@ -148,7 +148,7 @@ test('A live session gets blocked mid-flight once its scheduled limit usage cap 
 
     const today = new Date().getDay();
 
-    await page.goto(`${extCtx.extensionUrl}/options.html`);
+    await page.goto(`${extCtx.extensionUrl}/options.html#limits`);
     await addScheduledLimit(page, today, '00:00', '23:59', 1); // 1-minute usage cap, active all day
 
     // Pre-seed banked usage at 20/60s used so ~40s of real budget remains once the session's

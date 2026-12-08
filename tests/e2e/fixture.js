@@ -95,6 +95,8 @@ async function launchChromium() {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-ext-'));
     const context = await chromium.launchPersistentContext(userDataDir, {
         headless: false,
+        // Optional: point at a Chromium whose revision differs from this Playwright's default.
+        ...(process.env.WTB_CHROME_PATH ? { executablePath: process.env.WTB_CHROME_PATH } : {}),
         args: [
             `--disable-extensions-except=${EXT_DIR}`,
             `--load-extension=${EXT_DIR}`,

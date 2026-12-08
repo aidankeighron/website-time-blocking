@@ -654,12 +654,23 @@ select:focus {
 .hint-inline[hidden] { display: none; }
 
 /* --- Tabbed settings shell (v2.0) --- */
-/* One fixed width for every tab. The popup is wide enough for the tab titles and the config
-   rows; content never widens it (min-width:0 + wrapping), so switching tabs cannot resize it. */
-html.is-popup, html.is-popup body { width: 480px; min-width: 480px; max-width: 480px; }
-html.is-popup body { box-sizing: border-box; min-height: 0; padding: var(--space-10); display: block; overflow-x: hidden; }
+/* The desktop popup is one fixed size on every tab (480 x 600). Chrome sizes a popup to its
+   content, so without this the width/height jumped between tabs (and a vertical scrollbar
+   appeared on the tall ones, shifting the width). Header and tab bar stay put; only the panel
+   area scrolls, and its scrollbar gutter is always reserved. */
+html.is-popup, html.is-popup body { width: 480px; min-width: 480px; max-width: 480px; height: 600px; }
+html.is-popup body {
+    box-sizing: border-box; min-height: 0; margin: 0;
+    padding: var(--space-10) var(--space-10) 0;
+    display: block; overflow: hidden;
+}
+html.is-popup .container { display: flex; flex-direction: column; height: 100%; max-width: none; }
+html.is-popup .panels { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding-bottom: var(--space-10); }
 @media (max-width: 480px) {
-    html.is-popup, html.is-popup body { width: 100%; min-width: 0; max-width: none; }
+    html.is-popup, html.is-popup body { width: 100%; min-width: 0; max-width: none; height: auto; }
+    html.is-popup body { overflow: visible; padding: var(--space-10); }
+    html.is-popup .container { display: block; height: auto; }
+    html.is-popup .panels { overflow: visible; padding-bottom: 0; }
 }
 .container { margin: 0 auto; width: 100%; min-width: 0; box-sizing: border-box; overflow-wrap: anywhere; }
 .panels, .panel { min-width: 0; }
