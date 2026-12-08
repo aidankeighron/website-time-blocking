@@ -380,18 +380,31 @@ if (typeof jest !== 'undefined') {
 
 // --- Scheduled Limits Helpers ---
 //
-// A "Scheduled Limit" is { id, days:[0-6], startHour, startMinute, endHour, endMinute, limitMinutes }.
-// limitMinutes === 0 means a full/direct block for the whole window (no usage tracking needed).
-// limitMinutes > 0 means a shared usage-minutes cap (across all target sites) that resets each
-// time a new active occurrence of the window begins.
+// A "Scheduled Limit" is { id, days:[0-6], startHour, startMinute, endHour, endMinute,
+// limitMinutes, allDay?, limitCount?, sites?, createdAt, halfFullPattern? }.
+//   limitMinutes === 0   -> a full/direct block for the whole window (limitCount ignored).
+//   limitMinutes > 0     -> a usage-minutes cap that resets each time a new active occurrence of
+//                           the window begins.
+//   limitMinutes == null -> no time budget (count-only limit).
+//   limitCount > 0       -> at most this many unique countable items (YouTube videos, see
+//                           WTBSites.isCountable) per occurrence. The limit is exhausted when
+//                           EITHER minutes or count is used up, and then blocks its whole scope.
+//   allDay               -> whole day, 04:00 -> 04:00 (ALL_DAY_BOUNDARY_HOUR); times ignored.
+//   sites                -> null/missing = all target sites; string[] = only these domains.
+// Entries saved before v2.0 have none of the new fields: all sites, no count, timed window.
 //
-// Usage is tracked via a SPAN, not incremental accumulation: a single global
-// scheduledSpanStart marks when the current unbroken stretch of "some session is granting
-// access to a target site" began, and scheduledSpanLastLiveness marks the last confirmed
-// "still granting" signal within that span. Usage at any moment is computed FRESH from these
-// two absolute timestamps (see computeUsedSeconds) — there is no per-session checkpoint that
-// needs to be correctly "ticked forward" by every call site, which is what made the previous
+// Usage is tracked via SPANS, not incremental accumulation: scheduledSpans[entryId] =
+// { start, lastLiveness } marks when the current unbroken stretch of "some session on a site
+// in this limit's scope is granting access" began, and the last confirmed "still granting"
+// signal within that span. Usage at any moment is computed FRESH from these two absolute
+// timestamps (see computeUsedSeconds) — there is no per-session checkpoint that needs to be
+// correctly "ticked forward" by every call site, which is what made the previous
 // delta-accumulation design fragile.
+//
+// Before v2.0 there was one global span (scheduledSpanStart / scheduledSpanLastLiveness) billing
+// every entry. Those keys are still written, as a derived "any session is granting" mirror
+// (downgrade safety; HANDOFF: legacy keys are never deleted), but nothing reads them except the
+// fallback in readScheduledSpans when scheduledSpans has never been written.
 
 // Liveness tolerance: if nothing has confirmed "still granting access" within this window, the
 // live portion of an open span stops growing at (lastLiveness + this), instead of extending to
@@ -445,17 +458,34 @@ function refreshSessionLiveness(domain, now = Date.now()) {
     });
 }
 
+// All-day limits (spec 05): an all-day occurrence for day D runs D 04:00 -> D+1 04:00 local, the
+// same day boundary morning blocking uses (MORNING_EARLIEST_HOUR). It is fed to the window
+// helpers below as a start == end window at the boundary, which their overnight branch already
+// treats as exactly 24 h (evening part = today, early-morning part = previous day). At the seam of
+// two consecutive all-day days one occurrence ends at 04:00 and the next starts at the same
+// instant: the date key rolls (usage resets) and a full block stays continuous.
+const ALL_DAY_BOUNDARY_HOUR = 4;
+
+// The effective start/end times of `entry`'s window (all-day entries ignore their stored times).
+function windowTimes(entry) {
+    if (entry && entry.allDay) {
+        return { startHour: ALL_DAY_BOUNDARY_HOUR, startMinute: 0, endHour: ALL_DAY_BOUNDARY_HOUR, endMinute: 0 };
+    }
+    return entry;
+}
+
 // Returns true if `entry`'s day-of-week + time-of-day window is active at `now`.
 // Overnight windows (end <= start) wrap past midnight: the evening portion checks curDay,
 // the early-morning portion (before `end`) checks the PREVIOUS calendar day's inclusion.
 function isWindowActive(entry, now = Date.now()) {
+    const w = windowTimes(entry);
     if (!entry.days || !entry.days.length) return false;
     const d = new Date(now);
     const curDay = d.getDay();
     const cur = d.getHours() * 60 + d.getMinutes();
 
-    const s = entry.startHour * 60 + entry.startMinute;
-    const e = entry.endHour * 60 + entry.endMinute;
+    const s = w.startHour * 60 + w.startMinute;
+    const e = w.endHour * 60 + w.endMinute;
     const isOvernight = e <= s;
 
     if (!isOvernight) {
@@ -472,10 +502,11 @@ function isWindowActive(entry, now = Date.now()) {
 // portion is currently active are bucketed under the PREVIOUS day's date, so usage keeps
 // accumulating against the same occurrence rather than resetting at midnight.
 function getWindowDateKey(entry, now = Date.now()) {
+    const w = windowTimes(entry);
     const d = new Date(now);
     const cur = d.getHours() * 60 + d.getMinutes();
-    const s = entry.startHour * 60 + entry.startMinute;
-    const e = entry.endHour * 60 + entry.endMinute;
+    const s = w.startHour * 60 + w.startMinute;
+    const e = w.endHour * 60 + w.endMinute;
     const isOvernight = e <= s;
     const base = (isOvernight && cur < s) ? new Date(now - 86400000) : d;
     return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
@@ -483,14 +514,15 @@ function getWindowDateKey(entry, now = Date.now()) {
 
 // Ms timestamp of the end of the CURRENTLY ACTIVE window. Precondition: isWindowActive(entry, now).
 function getWindowEndTimestamp(entry, now = Date.now()) {
+    const w = windowTimes(entry);
     const d = new Date(now);
     const cur = d.getHours() * 60 + d.getMinutes();
-    const s = entry.startHour * 60 + entry.startMinute;
-    const e = entry.endHour * 60 + entry.endMinute;
+    const s = w.startHour * 60 + w.startMinute;
+    const e = w.endHour * 60 + w.endMinute;
     const isOvernight = e <= s;
 
     const endDate = new Date(d);
-    endDate.setHours(entry.endHour, entry.endMinute, 0, 0);
+    endDate.setHours(w.endHour, w.endMinute, 0, 0);
 
     if (!isOvernight) return endDate.getTime();
     // Overnight: evening portion (cur >= s) ends tomorrow; early-morning portion ends today.
@@ -503,14 +535,15 @@ function getWindowEndTimestamp(entry, now = Date.now()) {
 // use the SAME overnight/day bucketing as getWindowDateKey so the two never disagree at the
 // overnight seam.
 function getCurrentWindowStartTimestamp(entry, now = Date.now()) {
+    const w = windowTimes(entry);
     const d = new Date(now);
     const cur = d.getHours() * 60 + d.getMinutes();
-    const s = entry.startHour * 60 + entry.startMinute;
-    const e = entry.endHour * 60 + entry.endMinute;
+    const s = w.startHour * 60 + w.startMinute;
+    const e = w.endHour * 60 + w.endMinute;
     const isOvernight = e <= s;
 
     const startDate = new Date(d);
-    startDate.setHours(entry.startHour, entry.startMinute, 0, 0);
+    startDate.setHours(w.startHour, w.startMinute, 0, 0);
 
     if (!isOvernight) return startDate.getTime();
     // Overnight: evening portion (cur >= s) started today; early-morning portion (cur < e)
@@ -524,13 +557,14 @@ function getCurrentWindowStartTimestamp(entry, now = Date.now()) {
 // (0..7 inclusive) so a same-day start time that has already passed today correctly wraps
 // to the same weekday next week rather than being skipped.
 function getNextWindowStartTimestamp(entry, now = Date.now()) {
+    const w = windowTimes(entry);
     if (!entry.days || !entry.days.length) return null;
     const base = new Date(now);
     for (let offset = 0; offset <= 7; offset++) {
         const candidate = new Date(base);
         candidate.setDate(base.getDate() + offset);
         if (!entry.days.includes(candidate.getDay())) continue;
-        candidate.setHours(entry.startHour, entry.startMinute, 0, 0);
+        candidate.setHours(w.startHour, w.startMinute, 0, 0);
         if (candidate.getTime() >= now) return candidate.getTime();
     }
     return null; // unreachable given entry.days.length > 0
@@ -545,15 +579,15 @@ function effectiveSpanStartFor(entry, spanStart, occurrenceStart) {
     return Math.max(spanStart, occurrenceStart, entry.createdAt || 0);
 }
 
-// Pure: usage seconds for `entry` at `now`, given its banked-usage record and the GLOBAL span
-// state. Only meaningful while the entry's window is active. The live portion of an open span
-// is clipped both to the window's current occurrence (a span that began before the window
-// opened doesn't count pre-window time) and to the liveness tolerance horizon (a span that's
-// gone quiet doesn't keep accruing phantom time for however long it's been silent).
+// Pure: usage seconds for `entry` at `now`, given its banked-usage record and THIS ENTRY's span
+// (spanFor(spans, entry.id)). Only meaningful while the entry's window is active. The live
+// portion of an open span is clipped both to the window's current occurrence (a span that began
+// before the window opened doesn't count pre-window time) and to the liveness tolerance horizon
+// (a span that's gone quiet doesn't keep accruing phantom time for however long it's been silent).
 function computeUsedSeconds(entry, usage, spanStart, lastLiveness, now = Date.now()) {
     const dateKey = getWindowDateKey(entry, now);
     const rec = usage[entry.id];
-    const banked = (rec && rec.dateKey === dateKey) ? rec.bankedSeconds : 0;
+    const banked = (rec && rec.dateKey === dateKey) ? (rec.bankedSeconds || 0) : 0;
 
     if (!isWindowActive(entry, now)) return banked;
     if (spanStart == null) return banked;
@@ -565,22 +599,102 @@ function computeUsedSeconds(entry, usage, spanStart, lastLiveness, now = Date.no
     return banked + liveSeconds;
 }
 
-// Returns ALL currently-blocking entries (active window AND (full block OR usage exhausted)).
-// Full-block entries are sorted first so callers picking "the" entry for a message get the
-// most informative one when a full block and a usage-limit happen to overlap.
+// --- Per-limit scope, spans and counts (spec 05) ---
+
+// Does `entry` apply to `domain`? Only target sites are ever managed: a site listed in an
+// entry's scope but later removed from targetSites is simply ignored.
+function entryAppliesTo(entry, domain, targetSites) {
+    if (!domain || !Array.isArray(targetSites) || !targetSites.includes(domain)) return false;
+    return Array.isArray(entry.sites) ? entry.sites.includes(domain) : true;
+}
+
+function isFullBlockEntry(entry) { return entry.limitMinutes === 0; }
+function hasTimeBudget(entry) { return typeof entry.limitMinutes === 'number' && entry.limitMinutes > 0; }
+function hasCountBudget(entry) {
+    return !isFullBlockEntry(entry) && typeof entry.limitCount === 'number' && entry.limitCount > 0;
+}
+
+const CLOSED_SPAN = Object.freeze({ start: null, lastLiveness: null });
+
+function spanFor(spans, entryId) {
+    const sp = spans && spans[entryId];
+    return (sp && sp.start != null) ? sp : CLOSED_SPAN;
+}
+
+// scheduledSpans, or (before it was ever written, i.e. before the '2.0-per-limit-spans'
+// migration / first sync) the legacy global span copied to every entry — the old global span
+// billed every entry, and every pre-2.0 entry is all-sites, so this is the same usage.
+function readScheduledSpans(data, entries) {
+    if (data.scheduledSpans && typeof data.scheduledSpans === 'object') return { ...data.scheduledSpans };
+    const spans = {};
+    if (data.scheduledSpanStart != null) {
+        for (const entry of entries || []) {
+            spans[entry.id] = { start: data.scheduledSpanStart, lastLiveness: data.scheduledSpanLastLiveness ?? data.scheduledSpanStart };
+        }
+    }
+    return spans;
+}
+
+// Unique countable ids already counted in the entry's CURRENT occurrence.
+function countedIdsFor(entry, usage, now = Date.now()) {
+    const rec = usage[entry.id];
+    if (!rec || rec.dateKey !== getWindowDateKey(entry, now) || !Array.isArray(rec.countedIds)) return [];
+    return rec.countedIds;
+}
+
+function isTimeExhausted(entry, usage, spans, now = Date.now()) {
+    if (!hasTimeBudget(entry)) return false;
+    const sp = spanFor(spans, entry.id);
+    return computeUsedSeconds(entry, usage, sp.start, sp.lastLiveness, now) >= entry.limitMinutes * 60;
+}
+
+function isCountExhausted(entry, usage, now = Date.now()) {
+    return hasCountBudget(entry) && countedIdsFor(entry, usage, now).length >= entry.limitCount;
+}
+
+// Why `entry` blocks right now: 'block' (full block), 'time' (minutes used up), 'count' (count
+// used up; see checkScheduledLimits for the already-counted-item exception), or null.
+function scheduledBlockReason(entry, usage, spans, now = Date.now()) {
+    if (isFullBlockEntry(entry)) return 'block';
+    if (isTimeExhausted(entry, usage, spans, now)) return 'time';
+    if (isCountExhausted(entry, usage, now)) return 'count';
+    return null;
+}
+
+// Returns ALL currently-blocking entries (active window AND (full block OR minutes used up OR
+// count used up)). Full-block entries are sorted first so callers picking "the" entry for a
+// message get the most informative one when a full block and a usage-limit happen to overlap.
+// spans: scheduledSpans ({ [entryId]: { start, lastLiveness } }).
 // patternActiveMap: optional { [limitId]: boolean } — false means pattern has no active tasks,
 // so the limit is skipped. Omitted entries default to active (limit applies).
-function checkScheduledLimits(entries, usage, spanStart, lastLiveness, now = Date.now(), patternActiveMap = {}) {
+// opts:
+//   domain, targetSites -> only entries whose scope includes `domain` (omit for every entry).
+//   contentId           -> the navigation's countable item id (null if none). An exhausted
+//                          count still lets an ALREADY-COUNTED item through (reload / SPA re-fire
+//                          of the video being watched), like a count session's whitelist.
+//   sweep: true         -> alarm sweep: count exhaustion never redirects an open tab (only a new
+//                          navigation does); full blocks and used-up minutes do.
+function checkScheduledLimits(entries, usage, spans, now = Date.now(), patternActiveMap = {}, opts = {}) {
+    const scoped = opts.domain !== undefined;
     const blocking = entries.filter(entry => {
         if (!isWindowActive(entry, now)) return false;
+        if (scoped && !entryAppliesTo(entry, opts.domain, opts.targetSites)) return false;
         // Half Full conditional: skip this limit if pattern has no incomplete tasks today.
         if (entry.halfFullPattern && patternActiveMap[entry.id] === false) return false;
-        if (entry.limitMinutes === 0) return true;
-        const used = computeUsedSeconds(entry, usage, spanStart, lastLiveness, now);
-        return used >= entry.limitMinutes * 60;
+        const reason = scheduledBlockReason(entry, usage, spans, now);
+        if (reason !== 'count') return reason !== null;
+        if (opts.sweep) return false;
+        return !(opts.contentId && countedIdsFor(entry, usage, now).includes(opts.contentId));
     });
-    blocking.sort((a, b) => (a.limitMinutes === 0 ? 0 : 1) - (b.limitMinutes === 0 ? 0 : 1));
+    blocking.sort((a, b) => (isFullBlockEntry(a) ? 0 : 1) - (isFullBlockEntry(b) ? 0 : 1));
     return blocking;
+}
+
+// The countable item id of `url` on `domain` (YouTube video id), or null.
+function countableContentId(domain, url) {
+    const catalog = globalThis.WTBSites;
+    if (!catalog || !catalog.isCountable(domain)) return null;
+    return catalog.contentId(url) || null;
 }
 
 // The next ms timestamp at which this entry's blocking status could change: its next window
@@ -601,7 +715,9 @@ function computeNextEventTime(entry, usage, spanStart, lastLiveness, now = Date.
     // re-evaluated if a task un-completes mid-window with no navigation to trigger a lazy check.
     const hfCeiling = entry.halfFullPattern ? now + HF_TASK_CACHE_TTL_MS : Infinity;
 
-    if (entry.limitMinutes === 0) return Math.min(windowEnd, hfCeiling);
+    // Full blocks and count-only limits: nothing clock-driven changes before window end (count
+    // exhaustion happens on a navigation, which re-evaluates by itself).
+    if (!hasTimeBudget(entry)) return Math.min(windowEnd, hfCeiling);
 
     const budget = entry.limitMinutes * 60;
     const usedNow = computeUsedSeconds(entry, usage, spanStart, lastLiveness, now);
@@ -610,7 +726,7 @@ function computeNextEventTime(entry, usage, spanStart, lastLiveness, now = Date.
 
     const dateKey = getWindowDateKey(entry, now);
     const rec = usage[entry.id];
-    const banked = (rec && rec.dateKey === dateKey) ? rec.bankedSeconds : 0;
+    const banked = (rec && rec.dateKey === dateKey) ? (rec.bankedSeconds || 0) : 0;
     const occurrenceStart = getCurrentWindowStartTimestamp(entry, now);
     const effectiveStart = effectiveSpanStartFor(entry, spanStart, occurrenceStart);
 
@@ -633,10 +749,12 @@ function scheduleSingleEntryAlarm(entry, usage, spanStart, lastLiveness, now = D
 // state is currently in storage. Does NOT reconcile span state itself (see syncSpanState) —
 // callers that need fresh span state should call syncSpanState first.
 async function syncScheduledLimitAlarms() {
-    const data = await chrome.storage.local.get({
-        scheduledLimits: [], scheduledUsage: {}, scheduledSpanStart: null, scheduledSpanLastLiveness: null,
-    });
-    const entries = data.scheduledLimits;
+    const data = await chrome.storage.local.get([
+        'scheduledLimits', 'scheduledUsage', 'scheduledSpans', 'scheduledSpanStart', 'scheduledSpanLastLiveness',
+    ]);
+    const entries = data.scheduledLimits || [];
+    const usage = data.scheduledUsage || {};
+    const spans = readScheduledSpans(data, entries);
     const now = Date.now();
 
     const validIds = new Set(entries.map(e => e.id));
@@ -648,7 +766,8 @@ async function syncScheduledLimitAlarms() {
     }
 
     for (const entry of entries) {
-        scheduleSingleEntryAlarm(entry, data.scheduledUsage, data.scheduledSpanStart, data.scheduledSpanLastLiveness, now);
+        const sp = spanFor(spans, entry.id);
+        scheduleSingleEntryAlarm(entry, usage, sp.start, sp.lastLiveness, now);
     }
 }
 
@@ -713,69 +832,40 @@ function isAnySessionFreshlyActive(sessions, now = Date.now()) {
     return Object.values(sessions).some(s => isSessionFreshlyActive(s, now));
 }
 
-// syncSpanState reads-then-writes global span state with no locking of its own. It's called
+// syncSpanState reads-then-writes span state with no locking of its own. It's called
 // from many places (checkAccess, alarms, messages) that can legitimately fire concurrently
 // across different domains/tabs — without serializing the calls themselves, two overlapping
-// invocations could race (one's write clobbering the other's). We queue it onto the 
+// invocations could race (one's write clobbering the other's). We queue it onto the
 // globalSessionQueue so it doesn't race against startSessionInternal or other writes.
-function syncSpanState(now = Date.now()) {
-    return enqueueSessionOp(() => syncSpanStateSerialized(now));
+// opts.livenessDomain: set by the content-script liveness ping (see reconcileEntrySpans).
+function syncSpanState(now = Date.now(), opts = {}) {
+    return enqueueSessionOp(() => syncSpanStateSerialized(now, opts));
 }
 
-// Idempotent reconciler: derives span open/close state from the CURRENT activeSessions,
-// converging storage to match observed reality regardless of what happened since the last
-// call. Safe to call from anywhere, any number of times, with no risk of double-counting or
-// getting permanently stuck — this is what makes the design immune to the "forgot to update a
-// checkpoint somewhere" bug class that broke the two previous implementations.
-async function syncSpanStateSerialized(now = Date.now()) {
-    const data = await chrome.storage.local.get({
-        activeSessions: {}, scheduledLimits: [], scheduledUsage: {},
-        scheduledSpanStart: null, scheduledSpanLastLiveness: null,
-    });
-    const sessions = data.activeSessions;
-    const entries = data.scheduledLimits;
-    let usage = data.scheduledUsage;
-    let spanStart = data.scheduledSpanStart;
-    let lastLiveness = data.scheduledSpanLastLiveness;
-
-    // Clean up orphaned usage records for deleted entries safely under the queue lock
-    const validIds = new Set(entries.map(e => e.id));
-    for (const key of Object.keys(usage)) {
-        if (!validIds.has(key)) {
-            delete usage[key];
-        }
-    }
-
+// Pure: reconciles ONE span against `sessions` (an { [domain]: session } map of the sessions
+// allowed to bill it). Returns { span, closed, transitioned }; `closed` = { start, bankUntil }
+// when an open span was just closed (the caller banks it). `refresh` = whether a plain "still
+// granting" pass may move lastLiveness forward. `requireFresh` = opening a closed span always
+// needs fresh activity (isAnySessionFreshlyActive), not only right after a stale-close.
+function reconcileSpan(span, sessions, now, refresh = true, requireFresh = false) {
+    let start = span.start ?? null;
+    let lastLiveness = span.lastLiveness ?? null;
     const granting = isAnySessionGrantingAccess(sessions, now);
-    const stale = spanStart != null && lastLiveness != null && (now - lastLiveness) > SPAN_TOLERANCE_MS;
+    const stale = start != null && lastLiveness != null && (now - lastLiveness) > SPAN_TOLERANCE_MS;
     // Distinguishes "the span is ending because access genuinely ended" from "the span is
     // ending because we just haven't heard anything in a while, but the session record itself
     // hasn't technically expired" — only the latter needs the stricter re-open check below.
-    const closingDueToStalenessAlone = spanStart != null && stale && granting;
+    const closingDueToStalenessAlone = start != null && stale && granting;
 
     let transitioned = false;
+    let closed = null;
 
-    if (spanStart != null && (!granting || stale)) {
-        // Close (or close-then-reopen below, if still eligible): bank each currently-active
-        // entry's live portion up to the liveness horizon — never beyond it, so a stale gap
-        // never gets retroactively counted just because we're finally closing it.
-        const bankUntil = Math.min(now, (lastLiveness ?? spanStart) + SPAN_TOLERANCE_MS);
-        const updated = { ...usage };
-        for (const entry of entries) {
-            if (entry.limitMinutes === 0 || !isWindowActive(entry, now)) continue;
-            const occurrenceStart = getCurrentWindowStartTimestamp(entry, now);
-            const effectiveStart = effectiveSpanStartFor(entry, spanStart, occurrenceStart);
-            const liveSeconds = Math.max(0, (bankUntil - effectiveStart) / 1000);
-            if (liveSeconds <= 0) continue;
-            const dateKey = getWindowDateKey(entry, now);
-            const prev = updated[entry.id] || { dateKey: null, bankedSeconds: 0 };
-            updated[entry.id] = {
-                dateKey,
-                bankedSeconds: (prev.dateKey === dateKey ? prev.bankedSeconds : 0) + liveSeconds,
-            };
-        }
-        usage = updated;
-        spanStart = null;
+    if (start != null && (!granting || stale)) {
+        // Close (or close-then-reopen below, if still eligible). The caller banks the live
+        // portion up to the liveness horizon — never beyond it, so a stale gap never gets
+        // retroactively counted just because we're finally closing it.
+        closed = { start, bankUntil: Math.min(now, (lastLiveness ?? start) + SPAN_TOLERANCE_MS) };
+        start = null;
         lastLiveness = null;
         transitioned = true;
     }
@@ -788,10 +878,10 @@ async function syncSpanStateSerialized(now = Date.now()) {
     // close driven by real expiry (!granting), or a span that was never open to begin with,
     // still uses the normal "granting" check — a session that just started is by definition
     // freshly active anyway, so this changes nothing for the ordinary open-a-new-span case.
-    const canOpen = closingDueToStalenessAlone ? isAnySessionFreshlyActive(sessions, now) : granting;
+    const canOpen = (closingDueToStalenessAlone || requireFresh) ? isAnySessionFreshlyActive(sessions, now) : granting;
 
-    if (canOpen && spanStart == null) {
-        spanStart = now;
+    if (canOpen && start == null) {
+        start = now;
         lastLiveness = now;
         transitioned = true;
     }
@@ -800,25 +890,106 @@ async function syncSpanStateSerialized(now = Date.now()) {
     // for entries that aren't already at their exhaustion horizon, so nothing needs
     // rescheduling on every single ping. The existing alarm (scheduled when the span opened
     // or last transitioned) already targets the correct projected exhaustion time.
-    else if (granting && spanStart != null) {
+    else if (granting && start != null && refresh) {
         lastLiveness = now;
     }
 
+    return { span: { start, lastLiveness }, closed, transitioned };
+}
+
+// The sessions that can bill `entry`: those on a domain in its scope.
+function sessionsInScope(entry, sessions, targetSites) {
+    const out = {};
+    for (const [domain, session] of Object.entries(sessions)) {
+        if (entryAppliesTo(entry, domain, targetSites)) out[domain] = session;
+    }
+    return out;
+}
+
+// Idempotent reconciler: derives each entry's span open/close state from the CURRENT
+// activeSessions (only sessions on sites in that entry's scope count), converging storage to
+// match observed reality regardless of what happened since the last call. Safe to call from
+// anywhere, any number of times, with no risk of double-counting or getting permanently stuck —
+// this is what makes the design immune to the "forgot to update a checkpoint somewhere" bug
+// class that broke the two previous implementations.
+//
+// Liveness ping (opts.livenessDomain): a ping from domain X proves the browser is alive and X is
+// in use. It refreshes an entry's span only if X is in the entry's scope, or an in-scope session
+// needs no page evidence (a running duration session) or was itself just touched. Otherwise an
+// idle in-scope count/single_url session (granting for up to SESSION_INACTIVITY_TIMEOUT_MS) would
+// keep billing a limit for a site the user isn't on while they browse another site.
+async function syncSpanStateSerialized(now = Date.now(), opts = {}) {
+    const data = await chrome.storage.local.get({
+        activeSessions: {}, scheduledLimits: [], scheduledUsage: {}, scheduledSpans: null,
+        scheduledSpanStart: null, scheduledSpanLastLiveness: null, targetSites: DEFAULT_TARGETS,
+    });
+    const sessions = data.activeSessions || {};
+    const entries = data.scheduledLimits || [];
+    const targetSites = data.targetSites || DEFAULT_TARGETS;
+    const usage = { ...(data.scheduledUsage || {}) };
+    const spans = readScheduledSpans(data, entries);
+    const livenessDomain = opts && opts.livenessDomain;
+
+    // Clean up orphaned usage records / spans for deleted entries safely under the queue lock
+    const validIds = new Set(entries.map(e => e.id));
+    for (const key of Object.keys(usage)) if (!validIds.has(key)) delete usage[key];
+    for (const key of Object.keys(spans)) if (!validIds.has(key)) delete spans[key];
+
+    const transitionedEntries = [];
+    for (const entry of entries) {
+        const inScope = sessionsInScope(entry, sessions, targetSites);
+        const refresh = !livenessDomain
+            || entryAppliesTo(entry, livenessDomain, targetSites)
+            || Object.values(inScope).some(s =>
+                (s.type === 'duration' && isSessionGrantingAccess(s, now)) || isSessionFreshlyActive(s, now));
+        // Per-entry spans only (re)open on fresh activity: an idle count/single_url session that
+        // is still "granting" (up to SESSION_INACTIVITY_TIMEOUT_MS) must not re-open a span that
+        // went stale while the user was on a site outside this limit's scope.
+        const r = reconcileSpan(spanFor(spans, entry.id), inScope, now, refresh, true);
+
+        if (r.closed && !isFullBlockEntry(entry) && isWindowActive(entry, now)) {
+            const occurrenceStart = getCurrentWindowStartTimestamp(entry, now);
+            const effectiveStart = effectiveSpanStartFor(entry, r.closed.start, occurrenceStart);
+            const liveSeconds = Math.max(0, (r.closed.bankUntil - effectiveStart) / 1000);
+            if (liveSeconds > 0) {
+                const dateKey = getWindowDateKey(entry, now);
+                const prev = usage[entry.id];
+                const same = !!prev && prev.dateKey === dateKey;
+                usage[entry.id] = {
+                    dateKey,
+                    bankedSeconds: (same ? (prev.bankedSeconds || 0) : 0) + liveSeconds,
+                    countedIds: same && Array.isArray(prev.countedIds) ? prev.countedIds : [],
+                };
+            }
+        }
+
+        if (r.span.start != null) spans[entry.id] = r.span;
+        else delete spans[entry.id];
+        if (r.transitioned) transitionedEntries.push(entry);
+    }
+
+    // Legacy global-span mirror ("any session is granting"), see the header comment. Not read
+    // for billing.
+    const legacy = reconcileSpan(
+        { start: data.scheduledSpanStart ?? null, lastLiveness: data.scheduledSpanLastLiveness ?? null },
+        sessions, now,
+    );
+
     await chrome.storage.local.set({
         scheduledUsage: usage,
-        scheduledSpanStart: spanStart,
-        scheduledSpanLastLiveness: lastLiveness,
+        scheduledSpans: spans,
+        scheduledSpanStart: legacy.span.start,
+        scheduledSpanLastLiveness: legacy.span.lastLiveness,
     });
 
-    if (transitioned) {
-        for (const entry of entries) {
-            if (isWindowActive(entry, now)) {
-                scheduleSingleEntryAlarm(entry, usage, spanStart, lastLiveness, now);
-            }
+    for (const entry of transitionedEntries) {
+        if (isWindowActive(entry, now)) {
+            const sp = spanFor(spans, entry.id);
+            scheduleSingleEntryAlarm(entry, usage, sp.start, sp.lastLiveness, now);
         }
     }
 
-    return { usage, spanStart, lastLiveness, transitioned };
+    return { usage, spans, transitioned: transitionedEntries.length > 0 };
 }
 
 // --- End Scheduled Limits Helpers ---
@@ -1215,6 +1386,7 @@ async function loadAccessContext(tabId, url, domain, nav = {}) {
     const data = await chrome.storage.local.get([
         'activeSessions', 'cooldowns', 'countCooldown', 'durationCooldown', 'cooldownMinutes',
         'scheduledLimits', 'scheduledUsage', 'scheduledSpanStart', 'scheduledSpanLastLiveness',
+        'scheduledSpans', 'targetSites',
         'siteSettings', 'globalRules', 'overrideGrants',
     ]);
     const catalog = globalThis.WTBSites || null;
@@ -1227,6 +1399,12 @@ async function loadAccessContext(tabId, url, domain, nav = {}) {
         cooldowns: data.cooldowns || {},
         scheduledLimits: data.scheduledLimits || [],
         scheduledUsage: data.scheduledUsage || {},
+        spans: readScheduledSpans(data, data.scheduledLimits || []),
+        targetSites: data.targetSites || DEFAULT_TARGETS,
+        // Work run only if the final decision is ALLOW (see checkAccessSerialized), e.g.
+        // recording a scheduled-limit count for an item the user actually gets to open.
+        onAllow: [],
+        // Legacy global span (unused by 2.0 decisions; kept for readers that predate spec 05).
         spanStart: data.scheduledSpanStart ?? null,
         lastLiveness: data.scheduledSpanLastLiveness ?? null,
         grants: data.overrideGrants || {},
@@ -1257,23 +1435,57 @@ async function stageEmergencyGrant(ctx) {
     return undefined;
 }
 
-// Owned by spec 05. Scheduled limits (a full block or an exhausted usage cap overrides even an
-// active session).
+// Owned by spec 05. Scheduled limits whose scope includes this domain (a full block, used-up
+// minutes or a used-up count overrides even an active session).
+// Count: an in-force, in-scope limit with limitCount counts each NEW countable item (YouTube
+// video id) once per occurrence. The Nth item is allowed; after that every navigation in scope
+// blocks except reopening an already-counted item. The item is recorded only if this
+// navigation is finally allowed (ctx.onAllow), so a video the picker/cooldown then refuses
+// doesn't use up the count. Recorded whatever kind of session lets it through.
 async function stageScheduledLimits(ctx) {
-    const { tabId, url, now, scheduledLimits, scheduledUsage, spanStart, lastLiveness } = ctx;
-    if (scheduledLimits.length > 0) {
-        const patternActiveMap = await buildHalfFullPatternMap(scheduledLimits, now);
-        const blocking = checkScheduledLimits(scheduledLimits, scheduledUsage, spanStart, lastLiveness, now, patternActiveMap);
-        if (blocking.length > 0) {
-            const entry = blocking[0];
-            const promptUrl = chrome.runtime.getURL(
-                `prompt.html?url=${encodeURIComponent(url)}&msg=SCHEDULED_LIMIT&limitId=${encodeURIComponent(entry.id)}`
-            );
-            await redirectToPrompt(tabId, promptUrl);
-            return BLOCK;
-        }
+    const { tabId, url, domain, now, scheduledLimits, scheduledUsage, spans, targetSites } = ctx;
+    const scoped = scheduledLimits.filter(e => entryAppliesTo(e, domain, targetSites));
+    if (scoped.length === 0) return undefined;
+
+    const patternActiveMap = await buildHalfFullPatternMap(scoped, now);
+    const contentId = countableContentId(domain, url);
+    const blocking = checkScheduledLimits(scoped, scheduledUsage, spans, now, patternActiveMap, { domain, targetSites, contentId });
+    if (blocking.length > 0) {
+        const entry = blocking[0];
+        const reason = scheduledBlockReason(entry, scheduledUsage, spans, now) || 'block';
+        const promptUrl = chrome.runtime.getURL(
+            `prompt.html?url=${encodeURIComponent(url)}&msg=SCHEDULED_LIMIT&limitId=${encodeURIComponent(entry.id)}&reason=${reason}`
+        );
+        await redirectToPrompt(tabId, promptUrl);
+        return BLOCK;
+    }
+
+    if (contentId) {
+        const counting = scoped.filter(e => hasCountBudget(e) && isWindowActive(e, now)
+            && !(e.halfFullPattern && patternActiveMap[e.id] === false)
+            && !countedIdsFor(e, scheduledUsage, now).includes(contentId));
+        if (counting.length > 0) ctx.onAllow.push(() => recordScheduledCounts(counting, contentId, now));
     }
     return undefined;
+}
+
+// Adds `contentId` to each entry's countedIds for its current occurrence (inside the queue).
+async function recordScheduledCounts(entries, contentId, now = Date.now()) {
+    const data = await chrome.storage.local.get({ scheduledUsage: {} });
+    const usage = { ...(data.scheduledUsage || {}) };
+    for (const entry of entries) {
+        const dateKey = getWindowDateKey(entry, now);
+        const prev = usage[entry.id];
+        const same = !!prev && prev.dateKey === dateKey;
+        const counted = same && Array.isArray(prev.countedIds) ? prev.countedIds : [];
+        if (counted.includes(contentId) || counted.length >= entry.limitCount) continue;
+        usage[entry.id] = {
+            dateKey,
+            bankedSeconds: same ? (prev.bankedSeconds || 0) : 0,
+            countedIds: [...counted, contentId],
+        };
+    }
+    await chrome.storage.local.set({ scheduledUsage: usage });
 }
 
 // Owned by spec 00 (03 needs no change here: its grant check runs earlier, in stage 0).
@@ -1540,7 +1752,12 @@ async function checkAccessSerialized(tabId, url, domain, nav = {}) {
 
     for (const stage of ACCESS_STAGES) {
         const r = await stage(ctx);
-        if (r) return r.block === true;
+        if (r) {
+            if (r.allow === true) {
+                for (const fn of ctx.onAllow) await fn();
+            }
+            return r.block === true;
+        }
     }
     return true; // unreachable: stagePicker always decides
 }
@@ -1688,24 +1905,29 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
         // Reconcile span state from current reality first — don't trust whatever was true
         // when this alarm was originally scheduled.
-        const { usage, spanStart, lastLiveness } = await syncSpanState(now);
+        const { usage, spans } = await syncSpanState(now);
 
         const data = await chrome.storage.local.get({ scheduledLimits: [], targetSites: DEFAULT_TARGETS });
         const entries = data.scheduledLimits;
 
         const patternActiveMap = await buildHalfFullPatternMap(entries, now);
-        const blocking = checkScheduledLimits(entries, usage, spanStart, lastLiveness, now, patternActiveMap);
+        // Full blocks and used-up minutes only: count exhaustion blocks new navigations, it
+        // never cuts off the item already open.
+        const blocking = checkScheduledLimits(entries, usage, spans, now, patternActiveMap, { sweep: true });
         if (blocking.length > 0) {
-            const entry = blocking[0];
             const targetSites = data.targetSites;
             const tabs = await chrome.tabs.query({});
             const granted = await activeGrantDomains(now);
             await Promise.all(tabs.map(async tab => {
                 try {
                     const tabDomain = getDomain(tab.url);
-                    if (tabDomain && targetSites.includes(tabDomain) && !granted.has(tabDomain)) {
+                    // Only tabs on a site in the blocking entry's scope (and without a grant).
+                    const entry = tabDomain && !granted.has(tabDomain)
+                        ? blocking.find(e => entryAppliesTo(e, tabDomain, targetSites)) : null;
+                    if (entry) {
+                        const reason = scheduledBlockReason(entry, usage, spans, now) || 'block';
                         const promptUrl = chrome.runtime.getURL(
-                            `prompt.html?url=${encodeURIComponent(tab.url)}&msg=SCHEDULED_LIMIT&limitId=${encodeURIComponent(entry.id)}`
+                            `prompt.html?url=${encodeURIComponent(tab.url)}&msg=SCHEDULED_LIMIT&limitId=${encodeURIComponent(entry.id)}&reason=${reason}`
                         );
                         await redirectToPrompt(tab.id, promptUrl);
                     }
@@ -1716,7 +1938,10 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         // Reschedule this entry's next event (window-start if now inactive, exhaustion/
         // window-end if still active), if it still exists.
         const stillExists = entries.find(e => e.id === limitId);
-        if (stillExists) scheduleSingleEntryAlarm(stillExists, usage, spanStart, lastLiveness, now);
+        if (stillExists) {
+            const sp = spanFor(spans, stillExists.id);
+            scheduleSingleEntryAlarm(stillExists, usage, sp.start, sp.lastLiveness, now);
+        }
     } else if (alarm.name.startsWith('override_')) {
         await endEmergencyGrant(alarm.name.slice('override_'.length));
     }
@@ -1847,14 +2072,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }).catch(err => sendResponse({ success: false, error: err.message }));
         return true;
     } else if (message.action === 'getSessionCaps') {
-        getSessionCaps(Date.now())
+        getSessionCaps(Date.now(), message.domain || null)
             .then(caps => sendResponse(caps))
             .catch(() => sendResponse(null));
         return true;
     } else if (message.action === 'scheduledLimitLivenessPing') {
         const now = Date.now();
         Promise.all([
-            syncSpanState(now),
+            syncSpanState(now, { livenessDomain: message.domain || null }),
             refreshSessionLiveness(message.domain, now),
         ])
             .then(() => sendResponse({}))
@@ -1954,7 +2179,17 @@ const MIGRATIONS = [
             return out;
         },
     },
-    // { id: '2.0-per-limit-spans', run: ... }                                         // added by 05
+    // Spec 05: one usage span per scheduled limit (scheduledSpans) instead of the global
+    // scheduledSpanStart / scheduledSpanLastLiveness. A legacy span that is open is copied to
+    // every entry: the old span billed every entry, and every pre-2.0 entry is all-sites, so used
+    // seconds are identical before and after. Legacy keys stay (still written as a mirror).
+    {
+        id: '2.0-per-limit-spans',
+        run: async (data) => {
+            if (data.scheduledSpans && typeof data.scheduledSpans === 'object') return undefined;
+            return { scheduledSpans: readScheduledSpans(data, data.scheduledLimits || []) };
+        },
+    },
 ];
 
 // Call inside enqueueSessionOp so it can't interleave with access checks. Ids already in
@@ -2050,44 +2285,63 @@ function clampSetting(value, hardMax) {
 
 // Everything that caps how big a fresh session can be right now: the user's own max-length /
 // max-videos settings (themselves capped by the hard ceilings), plus every currently-active
-// usage-capped scheduled limit. A scheduled limit with less budget left than the time until its
-// window ends would cut a longer duration session off anyway, so duration sessions are trimmed
-// to that budget up front (durationCapMinutes). A limit whose window ends before its budget runs
-// out doesn't cap anything: once the window is over it stops counting.
-async function getSessionCaps(now = Date.now()) {
-    const data = await chrome.storage.local.get({
-        maxSessionMinutes: HARD_MAX_SESSION_MINUTES,
-        maxSessionVideos: HARD_MAX_SESSION_VIDEOS,
-        scheduledLimits: [], scheduledUsage: {}, scheduledSpanStart: null, scheduledSpanLastLiveness: null,
-    });
-    const maxMinutes = clampSetting(data.maxSessionMinutes, HARD_MAX_SESSION_MINUTES);
-    const maxVideos = clampSetting(data.maxSessionVideos, HARD_MAX_SESSION_VIDEOS);
+// usage-capped scheduled limit whose scope includes `domain` (all limits when no domain is
+// given). A scheduled limit with less budget left than the time until its window ends would cut
+// a longer duration session off anyway, so duration sessions are trimmed to that budget up front
+// (durationCapMinutes). A limit whose window ends before its budget runs out doesn't cap
+// anything: once the window is over it stops counting. Count limits cap a count session's
+// number the same way (countCap; the picker only offers count sessions on countable sites).
+async function getSessionCaps(now = Date.now(), domain = null) {
+    const data = await chrome.storage.local.get([
+        'maxSessionMinutes', 'maxSessionVideos', 'targetSites',
+        'scheduledLimits', 'scheduledUsage', 'scheduledSpans', 'scheduledSpanStart', 'scheduledSpanLastLiveness',
+    ]);
+    const maxMinutes = clampSetting(data.maxSessionMinutes ?? HARD_MAX_SESSION_MINUTES, HARD_MAX_SESSION_MINUTES);
+    const maxVideos = clampSetting(data.maxSessionVideos ?? HARD_MAX_SESSION_VIDEOS, HARD_MAX_SESSION_VIDEOS);
+    const targetSites = data.targetSites || DEFAULT_TARGETS;
+    const usage = data.scheduledUsage || {};
+    const allEntries = data.scheduledLimits || [];
+    const spans = readScheduledSpans(data, allEntries);
 
-    const entries = (data.scheduledLimits || []).filter(e => e.limitMinutes > 0 && isWindowActive(e, now));
+    const entries = allEntries.filter(e => (hasTimeBudget(e) || hasCountBudget(e)) && isWindowActive(e, now)
+        && (!domain || entryAppliesTo(e, domain, targetSites)));
     const patternActiveMap = entries.length ? await buildHalfFullPatternMap(entries, now) : {};
     const limits = [];
     let scheduledCap = null;
+    let countCap = maxVideos;
     for (const entry of entries) {
         if (entry.halfFullPattern && patternActiveMap[entry.id] === false) continue;
-        const used = computeUsedSeconds(entry, data.scheduledUsage || {}, data.scheduledSpanStart, data.scheduledSpanLastLiveness, now);
-        const remainingSeconds = Math.max(0, entry.limitMinutes * 60 - used);
         const windowEndTime = getWindowEndTimestamp(entry, now);
-        const remainingMinutes = Math.max(1, Math.ceil(remainingSeconds / 60));
-        const capsDuration = remainingSeconds * 1000 < windowEndTime - now;
-        if (capsDuration) scheduledCap = scheduledCap == null ? remainingMinutes : Math.min(scheduledCap, remainingMinutes);
-        limits.push({
+        const w = windowTimes(entry);
+        const item = {
             id: entry.id,
-            limitMinutes: entry.limitMinutes,
-            remainingMinutes,
+            limitMinutes: hasTimeBudget(entry) ? entry.limitMinutes : null,
+            remainingMinutes: null,
+            limitCount: hasCountBudget(entry) ? entry.limitCount : null,
+            remainingCount: null,
             windowEndTime,
-            endHour: entry.endHour,
-            endMinute: entry.endMinute,
-            capsDuration,
-        });
+            endHour: w.endHour,
+            endMinute: w.endMinute,
+            allDay: !!entry.allDay,
+            capsDuration: false,
+        };
+        if (hasTimeBudget(entry)) {
+            const sp = spanFor(spans, entry.id);
+            const used = computeUsedSeconds(entry, usage, sp.start, sp.lastLiveness, now);
+            const remainingSeconds = Math.max(0, entry.limitMinutes * 60 - used);
+            item.remainingMinutes = Math.max(1, Math.ceil(remainingSeconds / 60));
+            item.capsDuration = remainingSeconds * 1000 < windowEndTime - now;
+            if (item.capsDuration) scheduledCap = scheduledCap == null ? item.remainingMinutes : Math.min(scheduledCap, item.remainingMinutes);
+        }
+        if (hasCountBudget(entry)) {
+            item.remainingCount = Math.max(0, entry.limitCount - countedIdsFor(entry, usage, now).length);
+            countCap = Math.min(countCap, Math.max(1, item.remainingCount));
+        }
+        limits.push(item);
     }
 
     const durationCapMinutes = scheduledCap == null ? maxMinutes : Math.min(maxMinutes, scheduledCap);
-    return { maxMinutes, maxVideos, durationCapMinutes, limits };
+    return { maxMinutes, maxVideos, durationCapMinutes, countCap, limits };
 }
 
 // --- Emergency Override (spec 03) ---
@@ -2321,7 +2575,7 @@ const MORNING_BLOCK_DEFAULTS = {
     morningBlockEndMinute: 0,
 };
 const HARD_MAX_MORNING_BLOCK_MINUTES = 24 * 60;
-const MORNING_EARLIEST_HOUR = 4;
+const MORNING_EARLIEST_HOUR = ALL_DAY_BOUNDARY_HOUR; // shared with all-day scheduled limits
 
 function localDateKey(ms) {
     const d = new Date(ms);
@@ -2455,8 +2709,8 @@ async function startSessionInternal(url, type, value, origin, originTabId) {
         const n = Number(value);
         if (!Number.isFinite(n) || n <= 0) return false;
         if (origin === 'fresh') {
-            const caps = await getSessionCaps();
-            value = type === 'duration' ? Math.min(n, caps.durationCapMinutes) : Math.min(Math.floor(n), caps.maxVideos);
+            const caps = await getSessionCaps(Date.now(), domain);
+            value = type === 'duration' ? Math.min(n, caps.durationCapMinutes) : Math.min(Math.floor(n), caps.countCap);
         } else {
             value = type === 'duration' ? Math.min(n, HARD_MAX_SESSION_MINUTES) : Math.min(Math.floor(n), HARD_MAX_SESSION_VIDEOS);
         }
@@ -2545,5 +2799,8 @@ if (typeof jest !== 'undefined') {
         cooldownMinutesOf,
         resolveOverrideSettings, getOverrideStatus, useEmergencyOverride, endEmergencyGrant,
         grantedDomainsIn,
+        ALL_DAY_BOUNDARY_HOUR, isWindowActive, getWindowDateKey, getWindowEndTimestamp,
+        getCurrentWindowStartTimestamp, getNextWindowStartTimestamp, computeUsedSeconds,
+        entryAppliesTo, readScheduledSpans, spanFor, checkScheduledLimits, getSessionCaps,
     };
 }

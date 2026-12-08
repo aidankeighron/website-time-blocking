@@ -187,21 +187,37 @@ async function showScheduledLimitBlockUI(limitId) {
 
     let detailHtml;
     if (entry) {
-        const startStr = formatTimeLocal(entry.startHour, entry.startMinute);
-        const endStr   = formatTimeLocal(entry.endHour, entry.endMinute);
+        // All-day limits run 4:00 AM -> 4:00 AM (background.js ALL_DAY_BOUNDARY_HOUR).
+        const allDay = !!entry.allDay;
+        const startStr = allDay ? formatTimeLocal(4, 0) : formatTimeLocal(entry.startHour, entry.startMinute);
+        const endStr   = allDay ? formatTimeLocal(4, 0) : formatTimeLocal(entry.endHour, entry.endMinute);
         const isOvernight = (entry.endHour * 60 + entry.endMinute) <= (entry.startHour * 60 + entry.startMinute);
-        const reasonLine = entry.limitMinutes === 0
-            ? 'This window is fully blocked, no browsing time is allowed.'
-            : `${entry.limitMinutes}-minute limit used up.`;
+        const whenStr = allDay ? `All day (resets ${endStr})` : `${startStr} – ${endStr}${isOvernight ? ' (overnight)' : ''}`;
+        const hasMinutes = typeof entry.limitMinutes === 'number' && entry.limitMinutes > 0;
+        const hasCount = entry.limitMinutes !== 0 && typeof entry.limitCount === 'number' && entry.limitCount > 0;
+        const reason = params.get('reason') || (entry.limitMinutes === 0 ? 'block' : hasMinutes ? 'time' : 'count');
+        let reasonLine;
+        if (entry.limitMinutes === 0 || reason === 'block') {
+            reasonLine = 'This window is fully blocked, no browsing time is allowed.';
+        } else if (hasMinutes && hasCount) {
+            reasonLine = `${entry.limitMinutes} min or count ${entry.limitCount}: ${reason === 'count' ? 'count' : 'time'} used up.`;
+        } else if (hasCount) {
+            reasonLine = `Count limit used up (${entry.limitCount} of ${entry.limitCount}).`;
+        } else {
+            reasonLine = `${entry.limitMinutes}-minute limit used up.`;
+        }
+        const scopeStr = Array.isArray(entry.sites) && entry.sites.length
+            ? `${entry.sites.map(escapeHtml).join(', ')} ${entry.sites.length > 1 ? 'are' : 'is'}`
+            : 'All target sites are';
         const waitLine = hfPattern
             ? `This lifts as soon as you finish the "${escapeHtml(hfPattern.pattern)}" task(s) in Half Full — or waits until ${endStr}, whichever comes first.`
             : `This is not a countdown you can wait out early, access resumes at ${endStr}.`;
         detailHtml = `
             <div class="time-range-block-info">
-                <p><strong>${formatScheduledLimitDaysLocal(entry.days)} · ${startStr} – ${endStr}${isOvernight ? ' (overnight)' : ''}</strong></p>
+                <p><strong>${formatScheduledLimitDaysLocal(entry.days)} · ${whenStr}</strong></p>
                 <p>${reasonLine}</p>
                 <p class="small-text">${waitLine}</p>
-                <p class="small-text">All target sites are blocked until then. Only an emergency override can lift this early.</p>
+                <p class="small-text">${scopeStr} blocked until then. Only an emergency override can lift this early.</p>
             </div>
             ${hfPattern ? `
             <div class="extension-section">
@@ -429,11 +445,16 @@ let sessionCapsPromise = null;
 
 function loadSessionCaps() {
     if (!sessionCapsPromise) {
-        sessionCapsPromise = _sendMessage({ action: 'getSessionCaps' })
+        sessionCapsPromise = _sendMessage({ action: 'getSessionCaps', domain: currentDomain() })
             .then(caps => (caps && typeof caps.durationCapMinutes === 'number') ? caps : DEFAULT_SESSION_CAPS)
             .catch(() => DEFAULT_SESSION_CAPS);
     }
     return sessionCapsPromise;
+}
+
+// Count sessions are capped by Max Videos and by any active count limit (background countCap).
+function countCapOf(caps) {
+    return typeof caps.countCap === 'number' ? caps.countCap : caps.maxVideos;
 }
 
 function clampInputValue(input, max) {
@@ -450,8 +471,8 @@ async function showActiveLimit() {
         clampInputValue(durationInput, caps.durationCapMinutes);
     }
     if (countInput) {
-        countInput.max = String(caps.maxVideos);
-        clampInputValue(countInput, caps.maxVideos);
+        countInput.max = String(countCapOf(caps));
+        clampInputValue(countInput, countCapOf(caps));
     }
 
     const box = document.getElementById('active-limit');
@@ -463,7 +484,10 @@ async function showActiveLimit() {
     box.appendChild(title);
     caps.limits.forEach(l => {
         const line = document.createElement('p');
-        line.textContent = `${l.remainingMinutes} of ${l.limitMinutes} min left, until ${formatTimeLocal(l.endHour, l.endMinute)}.`;
+        const parts = [];
+        if (l.limitMinutes) parts.push(`${l.remainingMinutes} of ${l.limitMinutes} min`);
+        if (l.limitCount) parts.push(`count ${l.remainingCount} of ${l.limitCount}`);
+        line.textContent = `${parts.join(' or ')} left, until ${formatTimeLocal(l.endHour, l.endMinute)}.`;
         box.appendChild(line);
     });
     if (caps.limits.some(l => l.capsDuration)) {
@@ -840,7 +864,7 @@ function setupNormalUI(delay = 0) {
         clampInputValue(e.target, (await loadSessionCaps()).durationCapMinutes);
     });
     document.getElementById('count-input').addEventListener('change', async (e) => {
-        clampInputValue(e.target, (await loadSessionCaps()).maxVideos);
+        clampInputValue(e.target, countCapOf(await loadSessionCaps()));
     });
 
     setupTypeSwitching();
@@ -918,7 +942,7 @@ async function handleConfirm() {
             errorDiv.textContent = "Please enter a valid positive number of videos.";
             return;
         }
-        count = Math.min(count, caps.maxVideos);
+        count = Math.min(count, countCapOf(caps));
         input.value = String(count);
         startSession('count', count, 'fresh');
     }

@@ -123,7 +123,7 @@
 
         <div class="section">
             <h2>Scheduled Limits</h2>
-            <p class="hint">Cap or fully block usage of all target sites on specific days, during a specific time window. No session can bypass this once the limit is hit.</p>
+            <p class="hint">Cap or fully block target sites on specific days, for a time window or all day. Limit by time, by count, or both, for all target sites or just the ones you pick. No session can bypass this once the limit is hit.</p>
             <ul id="scheduled-limit-list"></ul>
             <button id="add-scheduled-limit-btn">+ Add Scheduled Limit</button>
         </div>
@@ -264,13 +264,24 @@
                 </div>
 
                 <div class="field">
-                    <span class="field-label">Time</span>
-                    <div class="time-row">
+                    <div class="field-head">
+                        <span class="field-label">Time</span>
+                        <span class="all-day-toggle">
+                            <span id="sl-all-day-label">All day</span>
+                            <label class="switch" title="Whole day, 4:00 AM to 4:00 AM">
+                                <input type="checkbox" id="sl-all-day" role="switch" aria-labelledby="sl-all-day-label">
+                                <span class="switch-track"></span>
+                            </label>
+                        </span>
+                    </div>
+                    <div class="time-row" id="sl-time-row">
                         <input type="time" id="sl-start" aria-label="Start time">
                         <span class="time-sep">to</span>
                         <input type="time" id="sl-end" aria-label="End time">
                     </div>
                     <p id="sl-overnight-hint" class="field-note" style="display:none;">Ends the next day (overnight).</p>
+                    <p id="sl-all-day-hint" class="field-note" hidden>4:00 AM to 4:00 AM the next morning. Usage resets at 4:00 AM.</p>
+                    <p id="sl-all-day-suggest" class="field-note" hidden>Covers almost the whole day. <button type="button" class="link-btn" id="sl-all-day-suggest-btn">Switch to All day?</button></p>
                 </div>
 
                 <div class="field">
@@ -280,12 +291,30 @@
                             <label class="seg-opt"><input type="radio" name="sl-mode" id="sl-mode-cap" value="cap" checked>Allow</label>
                             <label class="seg-opt"><input type="radio" name="sl-mode" id="sl-mode-block" value="block">Block fully</label>
                         </div>
-                        <span id="sl-cap-wrap" class="cap-wrap">
-                            <input type="number" id="sl-limit" min="0" placeholder="30" aria-label="Minutes allowed">
-                            <span>min total</span>
-                        </span>
                     </div>
-                    <p id="sl-limit-hint" class="field-note">Shared across all target sites in this window.</p>
+                    <div id="sl-cap-wrap" class="cap-grid">
+                        <label class="cap-field" for="sl-limit">
+                            <span class="cap-field-label">Time (minutes)</span>
+                            <input type="number" id="sl-limit" min="0" placeholder="30">
+                        </label>
+                        <label class="cap-field" for="sl-count">
+                            <span class="cap-field-label">Count</span>
+                            <input type="number" id="sl-count" min="1" placeholder="None">
+                        </label>
+                    </div>
+                    <p id="sl-limit-hint" class="field-note">Use either or both, whichever runs out first blocks. Count only applies on YouTube.</p>
+                    <p id="sl-count-warning" class="field-note field-warning" hidden></p>
+                </div>
+
+                <div class="field">
+                    <span class="field-label" id="sl-sites-label">Sites</span>
+                    <div class="limit-row">
+                        <div class="seg" role="radiogroup" aria-labelledby="sl-sites-label">
+                            <label class="seg-opt"><input type="radio" name="sl-sites-mode" id="sl-sites-all" value="all" checked>All target sites</label>
+                            <label class="seg-opt"><input type="radio" name="sl-sites-mode" id="sl-sites-choose" value="choose">Choose</label>
+                        </div>
+                    </div>
+                    <div id="sl-sites-list" class="sl-sites-list" role="group" aria-labelledby="sl-sites-label" hidden></div>
                 </div>
 
                 <div class="config-item" id="sl-hf-pattern-row">

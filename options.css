@@ -694,3 +694,134 @@ html.is-popup body { box-sizing: border-box; min-height: 0; padding: var(--space
 
 .sub-row { margin-left: var(--space-8); padding-left: var(--space-6); border-left: 2px solid var(--alt-background); color: var(--alt-foreground-neutral); }
 .sub-row[hidden] { display: none; }
+
+/* --- Scheduled limit cards (spec 05) --- */
+.limit-card {
+    background-color: var(--alt-background-neutral);
+    margin-bottom: var(--space-5);
+    padding: var(--space-6) var(--space-6) var(--space-6) var(--space-8);
+    border-radius: var(--radius-md);
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-6);
+    font-size: var(--font-size-sm);
+}
+
+.limit-body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-3);
+    flex: 1;
+    min-width: 0;
+}
+
+.limit-body p { margin: 0; overflow-wrap: anywhere; }
+
+.limit-title {
+    font-weight: bold;
+    color: var(--foreground);
+}
+
+.limit-detail { color: var(--foreground); }
+
+.limit-sites {
+    font-size: var(--font-size-xs);
+    color: var(--alt-foreground-neutral);
+}
+
+.limit-actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    flex-shrink: 0;
+}
+
+.icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: var(--radius-md);
+    font-size: var(--font-size-sm);
+}
+
+.icon-btn.btn-secondary { background-color: var(--background); }
+.icon-btn svg { display: block; }
+.icon-btn:focus-visible { outline: var(--border-accent); outline-offset: 2px; }
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* Scheduled limit dialog: All day switch, Time + Count fields, Sites checklist */
+.all-day-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-5);
+    font-size: var(--font-size-sm);
+}
+
+.time-row[hidden],
+.cap-grid[hidden],
+.sl-sites-list[hidden],
+.field-note[hidden] { display: none; }
+
+.cap-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-6);
+}
+
+.cap-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+}
+
+.cap-field-label {
+    font-size: var(--font-size-xs);
+    color: var(--alt-foreground-neutral);
+}
+
+.cap-field input[type="number"] {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.field-warning { color: var(--error); }
+
+.sl-sites-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+}
+
+.sl-site-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-4) var(--space-6);
+    background-color: var(--alt-background-neutral);
+    border-radius: var(--radius-md);
+    font-size: var(--font-size-sm);
+    cursor: pointer;
+}
+
+.sl-site-opt:has(input:checked) {
+    background-color: var(--accent);
+    color: var(--foreground);
+}

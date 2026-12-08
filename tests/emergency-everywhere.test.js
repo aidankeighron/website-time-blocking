@@ -88,13 +88,20 @@ describe('every block path lets an emergency pass through', () => {
         await expectEmergencyLifts(YT, u => expect(u).toContain('limitId=sl_cap'));
     });
 
-    // Spec 05 adds count limits (limitCount). Stage 0 runs before stageScheduledLimits, so the
-    // grant covers it by construction; 05 should turn this into a real test.
-    test.todo('d: scheduled limit, count exhausted (added by spec 05)');
+    // Spec 05 count limits: stage 0 (the grant) runs before stageScheduledLimits, and an item
+    // opened under a grant is not counted.
+    test('d: scheduled limit, count exhausted', async () => {
+        setStorage({
+            scheduledLimits: [{ id: 'sl_count', days: ALL_DAYS, allDay: true, startHour: 4, startMinute: 0, endHour: 4, endMinute: 0,
+                limitMinutes: null, limitCount: 1, sites: ['youtube.com'] }],
+            scheduledUsage: { sl_count: { dateKey: DATE_KEY, bankedSeconds: 0, countedIds: ['abc123'] } },
+        });
+        await expectEmergencyLifts(VIDEO_NEW, u => expect(u).toContain('limitId=sl_count'));
+        expect(__store__.scheduledUsage.sl_count.countedIds).toEqual(['abc123']);
+    });
 
-    test('e: all-day limit (24 h window; spec 05 will switch this to allDay:true)', async () => {
-        const d = new Date(clock - 60000);
-        setStorage({ scheduledLimits: [fullBlock({ id: 'sl_allday', startHour: d.getHours(), startMinute: d.getMinutes(), endHour: d.getHours(), endMinute: d.getMinutes() })] });
+    test('e: all-day limit', async () => {
+        setStorage({ scheduledLimits: [fullBlock({ id: 'sl_allday', allDay: true, startHour: 9, startMinute: 0, endHour: 10, endMinute: 0 })] });
         await expectEmergencyLifts(YT, u => expect(u).toContain('limitId=sl_allday'));
     });
 

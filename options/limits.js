@@ -63,15 +63,100 @@ document.getElementById('sl-start').addEventListener('change', () => {
     openTimePicker(document.getElementById('sl-end'));
 });
 
-// Limit type: "Allow N min" vs "Block fully". Block hides the minutes field and saves 0.
+// Limit type: "Allow" (Time and/or Count) vs "Block fully". Block hides both fields and saves
+// limitMinutes 0 (count ignored).
 document.querySelectorAll('input[name="sl-mode"]').forEach(r => r.addEventListener('change', syncSlMode));
 
 function syncSlMode() {
     const block = document.getElementById('sl-mode-block').checked;
     document.getElementById('sl-cap-wrap').hidden = block;
     document.getElementById('sl-limit-hint').textContent = block
-        ? 'No access to any target site in this window.'
-        : 'Shared across all target sites in this window.';
+        ? 'No access to the selected sites in this window.'
+        : 'Use either or both, whichever runs out first blocks. Count only applies on YouTube.';
+    updateSlCountWarning();
+}
+
+// All day: hides the time row. Runs 4:00 AM to 4:00 AM (background.js ALL_DAY_BOUNDARY_HOUR).
+document.getElementById('sl-all-day').addEventListener('change', syncSlAllDay);
+
+function syncSlAllDay() {
+    const allDay = document.getElementById('sl-all-day').checked;
+    document.getElementById('sl-time-row').hidden = allDay;
+    document.getElementById('sl-all-day-hint').hidden = !allDay;
+    if (allDay) document.getElementById('sl-all-day-suggest').hidden = true;
+    updateSlOvernightHint();
+}
+
+document.getElementById('sl-all-day-suggest-btn').addEventListener('click', () => {
+    document.getElementById('sl-all-day').checked = true;
+    syncSlAllDay();
+});
+
+// Sites: "All target sites" (saved as sites: null) or a checklist of the current target sites.
+document.querySelectorAll('input[name="sl-sites-mode"]').forEach(r => r.addEventListener('change', syncSlSitesMode));
+
+function syncSlSitesMode() {
+    document.getElementById('sl-sites-list').hidden = !document.getElementById('sl-sites-choose').checked;
+    updateSlCountWarning();
+}
+
+['sl-limit', 'sl-count'].forEach(id => document.getElementById(id).addEventListener('input', updateSlCountWarning));
+
+// Count only applies to countable sites (YouTube in v2.0, see sites.js isCountable).
+function isCountableSite(domain) {
+    if (typeof WTBSites !== 'undefined' && WTBSites && typeof WTBSites.isCountable === 'function') {
+        return WTBSites.isCountable(domain);
+    }
+    return domain === 'youtube.com';
+}
+
+// Target sites shown in the Sites checklist (filled when the dialog opens).
+let slTargetSites = [];
+
+function selectedSlSites() {
+    if (!document.getElementById('sl-sites-choose').checked) return null;
+    return Array.from(document.querySelectorAll('.sl-site-cb:checked')).map(cb => cb.value);
+}
+
+// A count-only limit doesn't touch sites it can't count until the count is used up.
+function updateSlCountWarning() {
+    const warn = document.getElementById('sl-count-warning');
+    const allow = !document.getElementById('sl-mode-block').checked;
+    const minutesEmpty = document.getElementById('sl-limit').value.trim() === '';
+    const count = parseInt(document.getElementById('sl-count').value, 10);
+    const scope = selectedSlSites() || slTargetSites;
+    const uncounted = scope.filter(d => !isCountableSite(d));
+    if (allow && minutesEmpty && count > 0 && uncounted.length) {
+        warn.textContent = `${uncounted.join(', ')} ${uncounted.length > 1 ? 'have' : 'has'} no time limit here until the count is used up. Add minutes to cap ${uncounted.length > 1 ? 'them' : 'it'}.`;
+        warn.hidden = false;
+    } else {
+        warn.textContent = '';
+        warn.hidden = true;
+    }
+}
+
+function renderSlSitesList(targetSites, selected) {
+    const list = document.getElementById('sl-sites-list');
+    list.innerHTML = '';
+    targetSites.forEach(domain => {
+        const label = document.createElement('label');
+        label.className = 'sl-site-opt';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'sl-site-cb';
+        cb.value = domain;
+        cb.checked = !!selected && selected.includes(domain);
+        cb.addEventListener('change', updateSlCountWarning);
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(domain));
+        list.appendChild(label);
+    });
+    if (!targetSites.length) {
+        const p = document.createElement('p');
+        p.className = 'field-note';
+        p.textContent = 'No target sites yet. Add some in the Sites tab.';
+        list.appendChild(p);
+    }
 }
 
 // Track which entry is being edited (null = new entry)
@@ -108,25 +193,85 @@ function formatScheduledLimitDays(days) {
     return [...days].sort((a, b) => a - b).map(d => DAY_NAMES[d]).join(', ');
 }
 
+// "45 min", "Full block", "10 min or Count 5", "Count 5".
+function formatLimitDetail(entry) {
+    if (entry.limitMinutes === 0) return 'Full block';
+    const parts = [];
+    if (typeof entry.limitMinutes === 'number' && entry.limitMinutes > 0) parts.push(`${entry.limitMinutes} min`);
+    if (typeof entry.limitCount === 'number' && entry.limitCount > 0) parts.push(`Count ${entry.limitCount}`);
+    return parts.join(' or ') || 'Full block';
+}
+
+function formatLimitWhen(entry) {
+    if (entry.allDay) return 'All day';
+    const isOvernight = (entry.endHour * 60 + entry.endMinute) <= (entry.startHour * 60 + entry.startMinute);
+    return `${formatTime(entry.startHour, entry.startMinute)} – ${formatTime(entry.endHour, entry.endMinute)}${isOvernight ? ' (overnight)' : ''}`;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICON_PATHS = {
+    edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z'],
+    remove: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6'],
+};
+
+function iconButton(kind, label, text, className, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `icon-btn ${className}`;
+    btn.setAttribute('aria-label', label);
+    btn.title = label;
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '18');
+    svg.setAttribute('height', '18');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    ICON_PATHS[kind].forEach(d => {
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', d);
+        svg.appendChild(path);
+    });
+    btn.appendChild(svg);
+    const sr = document.createElement('span');
+    sr.className = 'sr-only';
+    sr.textContent = text;
+    btn.appendChild(sr);
+    btn.onclick = onClick;
+    return btn;
+}
+
+// Each limit is a card: bold title (days + time), limit detail, sites line, condition badge,
+// with Edit (top) and Remove (below) icon buttons stacked on the right.
 function renderScheduledLimitList(entries) {
     const list = document.getElementById('scheduled-limit-list');
     list.innerHTML = '';
     if (!entries || entries.length === 0) return;
     entries.forEach(entry => {
         const li = document.createElement('li');
-        li.className = 'time-range-item';
+        li.className = 'limit-card';
 
-        const labelWrap = document.createElement('div');
-        labelWrap.className = 'time-range-label-wrap';
+        const body = document.createElement('div');
+        body.className = 'limit-body';
 
-        const label = document.createElement('span');
-        const isOvernight = (entry.endHour * 60 + entry.endMinute) <= (entry.startHour * 60 + entry.startMinute);
-        const startStr = formatTime(entry.startHour, entry.startMinute);
-        const endStr   = formatTime(entry.endHour, entry.endMinute);
-        const daysStr  = formatScheduledLimitDays(entry.days);
-        const limitStr = entry.limitMinutes === 0 ? 'Full block' : `${entry.limitMinutes} min`;
-        label.textContent = `${daysStr} · ${startStr} – ${endStr}${isOvernight ? ' (overnight)' : ''} · ${limitStr}`;
-        labelWrap.appendChild(label);
+        const title = document.createElement('p');
+        title.className = 'limit-title';
+        title.textContent = `${formatScheduledLimitDays(entry.days)} · ${formatLimitWhen(entry)}`;
+        body.appendChild(title);
+
+        const detail = document.createElement('p');
+        detail.className = 'limit-detail';
+        detail.textContent = formatLimitDetail(entry);
+        body.appendChild(detail);
+
+        const sites = document.createElement('p');
+        sites.className = 'limit-sites';
+        sites.textContent = Array.isArray(entry.sites) ? entry.sites.join(', ') : 'All target sites';
+        body.appendChild(sites);
 
         if (entry.halfFullPattern) {
             const patBadge = document.createElement('span');
@@ -135,27 +280,16 @@ function renderScheduledLimitList(entries) {
             patBadge.style.color = '#fff';
             patBadge.textContent = `⊕ if "${entry.halfFullPattern.pattern}"`;
             patBadge.title = `Only active when tasks matching "${entry.halfFullPattern.pattern}" are incomplete`;
-            labelWrap.appendChild(patBadge);
+            body.appendChild(patBadge);
         }
 
-        li.appendChild(labelWrap);
+        li.appendChild(body);
 
-        const btnWrap = document.createElement('div');
-        btnWrap.className = 'time-range-btn-wrap';
-
-        const editBtn = document.createElement('button');
-        editBtn.textContent = 'Edit';
-        editBtn.className = 'btn-secondary';
-        editBtn.onclick = () => openScheduledLimitModal(entry);
-
-        const removeBtn = document.createElement('button');
-        removeBtn.textContent = 'Remove';
-        removeBtn.className = 'remove-btn';
-        removeBtn.onclick = () => deleteScheduledLimit(entry.id);
-
-        btnWrap.appendChild(editBtn);
-        btnWrap.appendChild(removeBtn);
-        li.appendChild(btnWrap);
+        const actions = document.createElement('div');
+        actions.className = 'limit-actions';
+        actions.appendChild(iconButton('edit', 'Edit limit', 'Edit', 'btn-secondary', () => openScheduledLimitModal(entry)));
+        actions.appendChild(iconButton('remove', 'Remove limit', 'Remove', 'remove-btn', () => deleteScheduledLimit(entry.id)));
+        li.appendChild(actions);
         list.appendChild(li);
     });
 }
@@ -174,7 +308,7 @@ function deleteScheduledLimit(id) {
 function updateSlOvernightHint() {
     const start = document.getElementById('sl-start').value;
     const end   = document.getElementById('sl-end').value;
-    const show = start && end && end <= start;
+    const show = !document.getElementById('sl-all-day').checked && start && end && end <= start;
     document.getElementById('sl-overnight-hint').style.display = show ? 'block' : 'none';
 }
 
@@ -238,12 +372,30 @@ function openScheduledLimitModal(existingEntry) {
     const isFullBlock = !!existingEntry && existingEntry.limitMinutes === 0;
     document.getElementById('sl-mode-block').checked = isFullBlock;
     document.getElementById('sl-mode-cap').checked = !isFullBlock;
-    document.getElementById('sl-limit').value = existingEntry && !isFullBlock ? existingEntry.limitMinutes : '';
-    syncSlMode();
+    document.getElementById('sl-limit').value = existingEntry && !isFullBlock && typeof existingEntry.limitMinutes === 'number'
+        ? existingEntry.limitMinutes : '';
+    document.getElementById('sl-count').value = existingEntry && !isFullBlock && existingEntry.limitCount > 0
+        ? existingEntry.limitCount : '';
     document.getElementById('sl-error').textContent = '';
     document.getElementById('sl-overnight-hint').style.display = 'none';
     document.getElementById('sl-start').oninput = updateSlOvernightHint;
     document.getElementById('sl-end').oninput   = updateSlOvernightHint;
+
+    document.getElementById('sl-all-day').checked = !!(existingEntry && existingEntry.allDay);
+    // One-time nicety for the pre-2.0 workaround (4:00 AM -> 3:xx AM): offer All day.
+    document.getElementById('sl-all-day-suggest').hidden = !(existingEntry && !existingEntry.allDay
+        && existingEntry.startHour === 4 && existingEntry.startMinute === 0 && existingEntry.endHour === 3);
+    syncSlAllDay();
+
+    const scopedSites = existingEntry && Array.isArray(existingEntry.sites) ? existingEntry.sites : null;
+    document.getElementById('sl-sites-choose').checked = !!scopedSites;
+    document.getElementById('sl-sites-all').checked = !scopedSites;
+    chrome.storage.local.get({ targetSites: ['instagram.com', 'reddit.com', 'youtube.com'] }, (data) => {
+        slTargetSites = Array.isArray(data.targetSites) ? data.targetSites : [];
+        renderSlSitesList(slTargetSites, scopedSites);
+        syncSlSitesMode();
+    });
+    syncSlMode();
 
     const selectedPatternId = existingEntry && existingEntry.halfFullPattern ? existingEntry.halfFullPattern.id : '';
     populatePatternDropdown(selectedPatternId, existingEntry ? existingEntry.halfFullPattern : null);
@@ -261,23 +413,67 @@ function saveScheduledLimit() {
     const startVal = document.getElementById('sl-start').value;
     const endVal   = document.getElementById('sl-end').value;
     const days     = Array.from(document.querySelectorAll('.day-cb:checked')).map(cb => parseInt(cb.value, 10));
+    const allDay   = document.getElementById('sl-all-day').checked;
     const fullBlock = document.getElementById('sl-mode-block').checked;
-    // "Allow 0 min" still means a full block, same as before the Block fully option existed.
-    const limitVal = fullBlock ? 0 : parseInt(document.getElementById('sl-limit').value, 10);
+    const minutesRaw = document.getElementById('sl-limit').value.trim();
+    const countRaw   = document.getElementById('sl-count').value.trim();
     const selectedPatternId = document.getElementById('sl-hf-pattern').value;
+    const sitesSel = selectedSlSites();
 
     if (days.length === 0) { errorEl.textContent = 'Please select at least one day.'; return; }
-    if (!startVal || !endVal) { errorEl.textContent = 'Please set both start and end times.'; return; }
-    if (startVal === endVal) { errorEl.textContent = 'Start and end times cannot be the same.'; return; }
-    if (!Number.isInteger(limitVal) || limitVal < 0) {
-        errorEl.textContent = 'Enter minutes allowed (0 or more), or choose Block fully.';
+    if (!allDay) {
+        if (!startVal || !endVal) { errorEl.textContent = 'Please set both start and end times.'; return; }
+        if (startVal === endVal) { errorEl.textContent = 'Start and end times cannot be the same. For a whole day, turn on All day.'; return; }
+    }
+
+    // limitMinutes: 0 = full block (count ignored), > 0 = minutes, null = no time budget
+    // (count-only). "Allow 0 min" with no count still means a full block, as before.
+    let limitVal = 0;
+    let limitCount = null;
+    if (!fullBlock) {
+        const minutes = minutesRaw === '' ? null : Number(minutesRaw);
+        const count = countRaw === '' ? null : Number(countRaw);
+        if (minutes !== null && (!Number.isInteger(minutes) || minutes < 0)) {
+            errorEl.textContent = 'Enter minutes allowed (0 or more), a count, or choose Block fully.';
+            return;
+        }
+        if (count !== null && (!Number.isInteger(count) || count < 0)) {
+            errorEl.textContent = 'Count must be a whole number, 1 or more.';
+            return;
+        }
+        limitCount = count > 0 ? count : null;
+        if (minutes === null && limitCount === null) {
+            errorEl.textContent = 'Enter minutes allowed (0 or more), a count, or choose Block fully.';
+            return;
+        }
+        if (minutes === 0 && limitCount !== null) {
+            errorEl.textContent = '0 minutes blocks fully. Leave Time empty for a count-only limit.';
+            return;
+        }
+        limitVal = minutes;
+        if (limitVal === 0) limitCount = null;
+    }
+    if (sitesSel && sitesSel.length === 0) {
+        errorEl.textContent = 'Pick at least one site, or choose All target sites.';
         return;
     }
 
-    const [startHour, startMinute] = startVal.split(':').map(Number);
-    const [endHour, endMinute]     = endVal.split(':').map(Number);
+    // All-day entries keep whatever times were typed (used again if All day is switched off);
+    // the background ignores them.
+    const parseTime = (v, fallback) => {
+        const [h, m] = (v || '').split(':').map(Number);
+        return Number.isInteger(h) && Number.isInteger(m) ? [h, m] : fallback;
+    };
+    const [startHour, startMinute] = parseTime(startVal, [4, 0]);
+    const [endHour, endMinute]     = parseTime(endVal, [4, 0]);
 
-    chrome.storage.local.get({ scheduledLimits: [], halfFullPatterns: [] }, (data) => {
+    chrome.storage.local.get({ scheduledLimits: [], halfFullPatterns: [], targetSites: slTargetSites }, (data) => {
+        // Only current target sites can be in a limit's scope.
+        const sites = sitesSel ? sitesSel.filter(d => (data.targetSites || []).includes(d)) : null;
+        if (sites && sites.length === 0) {
+            errorEl.textContent = 'Pick at least one site, or choose All target sites.';
+            return;
+        }
         // Build the halfFullPattern field from the selected pattern
         let halfFullPattern = null;
         if (selectedPatternId) {
@@ -300,7 +496,7 @@ function saveScheduledLimit() {
             // Update existing entry (preserve id and createdAt)
             const updated = data.scheduledLimits.map(e => {
                 if (e.id !== editingLimitId) return e;
-                return { ...e, days, startHour, startMinute, endHour, endMinute, limitMinutes: limitVal, halfFullPattern };
+                return { ...e, days, allDay, startHour, startMinute, endHour, endMinute, limitMinutes: limitVal, limitCount, sites, halfFullPattern };
             });
             chrome.storage.local.set({ scheduledLimits: updated }, () => {
                 renderScheduledLimitList(updated);
@@ -311,8 +507,10 @@ function saveScheduledLimit() {
         } else {
             const newEntry = {
                 id: `sl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                days, startHour, startMinute, endHour, endMinute,
+                days, allDay, startHour, startMinute, endHour, endMinute,
                 limitMinutes: limitVal,
+                limitCount,
+                sites,
                 createdAt: Date.now(),
                 halfFullPattern,
             };
