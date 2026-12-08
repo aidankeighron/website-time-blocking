@@ -209,8 +209,8 @@ describe('background foundation', () => {
     describe('access pipeline', () => {
         test('stage order matches the plan', () => {
             expect(T.ACCESS_STAGES.map(f => f.name)).toEqual([
-                'stageRecordActivity', 'stageEmergencyGrant', 'stageScheduledLimits', 'stageMorningBlock',
-                'stageSiteMode', 'stageLinkBypass', 'stageActiveSession', 'stageCooldown', 'stagePicker',
+                'stageRecordActivity', 'stageLinkBypass', 'stageEmergencyGrant', 'stageScheduledLimits', 'stageMorningBlock',
+                'stageSiteMode', 'stageActiveSession', 'stageCooldown', 'stagePicker',
             ]);
         });
 

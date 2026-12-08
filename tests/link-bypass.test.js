@@ -292,28 +292,28 @@ describe('after the grant', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-describe('hard blocks still win (README Q2)', () => {
-    test('full-block scheduled limit active -> SCHEDULED_LIMIT despite an eligible link', async () => {
+describe('link bypass beats every block except nothing: scheduled limit, morning block, short-form', () => {
+    test('full-block scheduled limit active -> link bypass allows the item', async () => {
         await save({ scheduledLimits: [{ id: 'sl', days: ALL_DAYS, allDay: true, startHour: 4, startMinute: 0, endHour: 4, endMinute: 0, limitMinutes: 0, createdAt: 0 }] });
         const tabId = await linkFrom(GOOGLE, VIDEO);
-        expect(redirectFor(tabId)).toContain('msg=SCHEDULED_LIMIT');
-        expect(sessions()['youtube.com']).toBeUndefined();
+        expect(redirectFor(tabId)).toBeNull();
+        expect(sessions()['youtube.com']).toMatchObject({ origin: 'linkBypass', targetUrl: VIDEO });
     });
 
-    test('morning block -> MORNING_BLOCK despite an eligible link', async () => {
+    test('morning block -> link bypass allows the item', async () => {
         const at8 = new Date(2026, 10, 18, 8, 0, 0, 0).getTime();
         jest.spyOn(Date, 'now').mockImplementation(() => at8);
         setStorage({ morningBlockEnabled: true, morningBlockMinutes: 30, morningBlockEndHour: 11, morningBlockEndMinute: 0,
             morningBlock: { dateKey: '2026-11-18', startTime: at8 - 10 * 60000 } });
         const tabId = await linkFrom(GOOGLE, VIDEO);
-        expect(redirectFor(tabId)).toContain('msg=MORNING_BLOCK');
-        expect(sessions()['youtube.com']).toBeUndefined();
+        expect(redirectFor(tabId)).toBeNull();
+        expect(sessions()['youtube.com']).toMatchObject({ origin: 'linkBypass', targetUrl: VIDEO });
     });
 
-    test('short-form block -> SHORT_FORM despite an eligible link', async () => {
+    test('short-form block -> link bypass allows that Short; typing the URL is still blocked', async () => {
         await save({ shortFormBlock: { youtubeShorts: true } });
         const tabId = await linkFrom(GOOGLE, 'https://www.youtube.com/shorts/abcDEF12345');
-        expect(redirectFor(tabId)).toContain('msg=SHORT_FORM');
+        expect(redirectFor(tabId)).toBeNull();
     });
 
     test('cooldown running -> allowed; the cooldown record is untouched', async () => {

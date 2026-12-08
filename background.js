@@ -1171,9 +1171,11 @@ async function sweepTabsForShortForm() {
     let tabs;
     try { tabs = await chrome.tabs.query({}); } catch { return; }
     const granted = await activeGrantDomains();
+    const hasPass = await linkBypassPassChecker();
     await Promise.all(tabs.map(async tab => {
         try {
             if (granted.has(getDomain(tab.url))) return;
+            if (hasPass(getDomain(tab.url), tab.url)) return;
             const kind = tab.url && await shortFormBlockFor(tab.url);
             if (kind) await redirectToPrompt(tab.id, shortFormPromptUrl(tab.url, kind));
         } catch (e) {}
@@ -1182,9 +1184,10 @@ async function sweepTabsForShortForm() {
 
 // Short-form block for this URL (any site, target or not). Returns true if it redirected the tab.
 // Owned by spec 03 (adds the emergency-grant check here) / 08.
-async function guardShortForm(tabId, url, domain) {
+async function guardShortForm(tabId, url, domain, nav = {}) {
     const kind = await shortFormBlockFor(url);
     if (kind && await hasActiveGrant(domain)) return false; // emergency grant (spec 03)
+    if (kind && await hasLinkBypassPass(tabId, url, domain, nav)) return false; // link bypass (spec 07)
     if (kind) {
         await redirectToPrompt(tabId, shortFormPromptUrl(url, kind));
         return true;
@@ -1197,15 +1200,15 @@ async function guardShortForm(tabId, url, domain) {
 // null if the URL isn't something this extension manages at all.
 // `nav` = webNavigation context for the link-bypass stage (spec 07); {} when unknown.
 async function guardNavigation(tabId, url, domain, nav = {}) {
-    if (await guardShortForm(tabId, url, domain)) return true;
+    if (await guardShortForm(tabId, url, domain, nav)) return true;
     if (await isTargetSite(url)) return checkAccess(tabId, url, domain, nav);
     return null;
 }
 
 // --- Link bypass: navigation source tracking (spec 07) ---
 // A deep link (video/post/thread) opened FROM another, non-target website skips the session
-// picker and cooldown (stageLinkBypass). Hard blocks (emergency-free stages 1-4: short-form,
-// time limits, morning blocking) still apply. Decided only from top-frame
+// picker and cooldown AND every hard block (short-form, scheduled limits, morning blocking) for
+// that one item (stageLinkBypass, hasLinkBypassPass). Decided only from top-frame
 // webNavigation.onCommitted data, never from document.referrer (pages can strip/forge it).
 //
 // Loophole review:
@@ -1682,6 +1685,7 @@ async function stageEmergencyGrant(ctx) {
 // navigation is finally allowed (ctx.onAllow), so a video the picker/cooldown then refuses
 // doesn't use up the count. Recorded whatever kind of session lets it through.
 async function stageScheduledLimits(ctx) {
+    if (ctx.hardBypass) return undefined; // link bypass (stageLinkBypass)
     const { tabId, url, domain, now, scheduledLimits, scheduledUsage, spans, targetSites } = ctx;
     const scoped = scheduledLimits.filter(e => entryAppliesTo(e, domain, targetSites));
     if (scoped.length === 0) return undefined;
@@ -1731,6 +1735,7 @@ async function recordScheduledCounts(entries, contentId, now = Date.now()) {
 // Morning blocking: same strength as a full-block scheduled limit (overrides any session) for
 // the first minutes after the day's first browsing.
 async function stageMorningBlock(ctx) {
+    if (ctx.hardBypass) return undefined; // link bypass (stageLinkBypass)
     if (await getActiveMorningBlock(ctx.now)) {
         await redirectToPrompt(ctx.tabId, morningBlockPromptUrl(ctx.url));
         return BLOCK;
@@ -1739,8 +1744,8 @@ async function stageMorningBlock(ctx) {
 }
 
 // Owned by spec 06. Site mode "limits only" (Always blocked off, after global rules) -> ALLOW +
-// metered 'free' session. Hard blocks (stages 0-4) already ran, so the site is only stopped by
-// time limits / morning blocking / short-form. The 'free' session has no end: it bills
+// metered 'free' session. Emergency, scheduled limits and morning blocking already ran (unless link
+// bypass skipped them), so the site is only stopped by those / short-form. The 'free' session has no end: it bills
 // scheduled-limit spans only while content.js heartbeats keep lastActive within
 // SPAN_TOLERANCE_MS (see isSessionGrantingAccess). Any other session on the domain is replaced
 // (the user chose free mode; its timers/count no longer apply). A leftover cooldown is ignored,
@@ -1759,37 +1764,76 @@ async function stageSiteMode(ctx) {
     return ALLOW;
 }
 
-// Owned by spec 07. Eligible link-bypass arrival -> ALLOW via single_url session.
-// Runs after the hard blocks (stages 0-4: emergency, scheduled limits, morning blocking; short-
-// form ran before the pipeline), so it only skips the session picker and the cooldown (README
-// open question 2). Eligible only when ALL hold (see the loophole review above
+// Owned by spec 07. Link bypass beats EVERYTHING except the emergency grant's own ALLOW: short-
+// form blocks, scheduled limits and morning blocking are skipped for the linked item (ctx.hardBypass
+// is read by stageScheduledLimits / stageMorningBlock; guardShortForm uses hasLinkBypassPass).
+// Runs first in the pipeline. Eligible only when ALL hold (see the loophole review above
 // LINK_SHORTENER_HOSTS):
-//   1. the site's resolved linkBypass is on (per site or global rule; catalog sites only),
+//   1. the site is a target and its resolved linkBypass is on (per site or global rule; catalog
+//      sites only),
 //   2. the URL is a catalog *content* page (never home/feed/other),
 //   3. a top-frame onCommitted with transitionType 'link' and neither forward_back nor
 //      from_address_bar (SPA history updates, onUpdated-only and onReplaced paths never qualify),
 //   4. the source page (tab memory, else the opener tab) is http(s), on another site, and that
 //      site is not a target site.
-// An existing duration/count session decides by itself (stageActiveSession), as does a
-// single_url session for this same item. Otherwise (no session, a single_url session for some
-// other item, or a stale free session) the grant replaces it with a single_url session for just
-// this item; leaving the item goes back through normal blocking (cooldown screen if a cooldown
-// is still running: the cooldown record is never touched). Billed to time limits like any
-// single_url session.
-async function stageLinkBypass(ctx) {
-    const { url, domain, now, sessions, site, nav } = ctx;
-    if (!site.linkBypass) return undefined;
-    if (!nav || nav.kind !== 'commit' || nav.transitionType !== 'link') return undefined;
-    const qualifiers = nav.transitionQualifiers || [];
-    if (qualifiers.includes('forward_back') || qualifiers.includes('from_address_bar')) return undefined;
-    const catalog = globalThis.WTBSites;
-    if (!catalog || catalog.classify(url) !== 'content') return undefined;
+// Then: an existing duration/count session (or a single_url one for this same item) still
+// decides the session part by itself (stageActiveSession); a "limits only" site is handled by
+// stageSiteMode; otherwise the grant replaces any session with a single_url session for just
+// this item. A later navigation to the SAME item (reload, SPA re-fire) keeps bypassing via that
+// session; leaving the item goes back through normal blocking (cooldown screen if a cooldown is
+// still running: the cooldown record is never touched). Billed to time limits like any
+// single_url session (it can use a limit up, it just isn't stopped by it).
+function isLinkBypassPassSession(session, url) {
+    return !!session && session.type === 'single_url' && session.origin === 'linkBypass'
+        && !!url && checkSingleUrlMatch(url, session.targetUrl);
+}
 
+async function isLinkBypassArrival(ctx) {
+    const { url, domain, site, nav, targetSites } = ctx;
+    if (!site.linkBypass || !targetSites.includes(domain)) return false;
+    if (!nav || nav.kind !== 'commit' || nav.transitionType !== 'link') return false;
+    const qualifiers = nav.transitionQualifiers || [];
+    if (qualifiers.includes('forward_back') || qualifiers.includes('from_address_bar')) return false;
+    const catalog = globalThis.WTBSites;
+    if (!catalog || catalog.classify(url) !== 'content') return false;
+    return isExternalLinkSource(ctx);
+}
+
+// Read-only: does this navigation carry a link-bypass pass (a fresh eligible arrival, or the
+// item of a running link-bypass session)? Used by guardShortForm, which runs before the pipeline.
+function hasLinkBypassPass(tabId, url, domain, nav = {}) {
+    return enqueueSessionOp(async () => {
+        const ctx = await loadAccessContext(tabId, url, domain, nav);
+        if (ctx.site.linkBypass && isLinkBypassPassSession(ctx.sessions[domain], url)) return true;
+        return isLinkBypassArrival(ctx);
+    }).catch(() => false);
+}
+
+// For tab sweeps: reads activeSessions once; (domain, url) -> true when that tab is showing the
+// item of a running link-bypass session.
+async function linkBypassPassChecker() {
+    let sessions = {};
+    try { sessions = (await chrome.storage.local.get({ activeSessions: {} })).activeSessions || {}; } catch (e) {}
+    return (domain, url) => isLinkBypassPassSession(sessions[domain], url);
+}
+
+async function stageLinkBypass(ctx) {
+    const { url, domain, now, sessions, site } = ctx;
     const existing = sessions[domain];
+
+    if (site.linkBypass && isLinkBypassPassSession(existing, url)) {
+        existing.lastActive = now;
+        await chrome.storage.local.set({ activeSessions: sessions });
+        ctx.hardBypass = true;
+        return ALLOW;
+    }
+
+    if (!(await isLinkBypassArrival(ctx))) return undefined;
+    ctx.hardBypass = true; // skips scheduled limits + morning blocking below
+
+    if (!site.alwaysBlocked) return undefined; // limits-only site: stageSiteMode allows + meters
     if (existing && (existing.type === 'duration' || existing.type === 'count')) return undefined;
     if (existing && existing.type === 'single_url' && checkSingleUrlMatch(url, existing.targetUrl)) return undefined;
-
-    if (!(await isExternalLinkSource(ctx))) return undefined;
 
     sessions[domain] = { type: 'single_url', origin: 'linkBypass', targetUrl: url, startTime: now, lastActive: now };
     await chrome.storage.local.set({ activeSessions: sessions });
@@ -2025,11 +2069,11 @@ async function stagePicker(ctx) {
 
 const ACCESS_STAGES = [
     stageRecordActivity,   // not a decision; records morning activity
+    stageLinkBypass,       // 07: grants a pass that skips stages 2-3 (and short-form, see guardShortForm)
     stageEmergencyGrant,   // 03
     stageScheduledLimits,  // 05
     stageMorningBlock,
     stageSiteMode,         // 06
-    stageLinkBypass,       // 07
     stageActiveSession,
     stageCooldown,
     stagePicker,
@@ -2195,11 +2239,13 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
             const targetSites = data.targetSites;
             const tabs = await chrome.tabs.query({});
             const granted = await activeGrantDomains(now);
+            const hasPass = await linkBypassPassChecker();
             await Promise.all(tabs.map(async tab => {
                 try {
                     const tabDomain = getDomain(tab.url);
-                    // Only tabs on a site in the blocking entry's scope (and without a grant).
-                    const entry = tabDomain && !granted.has(tabDomain)
+                    // Only tabs on a site in the blocking entry's scope (and without a grant or
+                    // a link-bypass pass for the item the tab is showing).
+                    const entry = tabDomain && !granted.has(tabDomain) && !hasPass(tabDomain, tab.url)
                         ? blocking.find(e => entryAppliesTo(e, tabDomain, targetSites)) : null;
                     if (entry) {
                         const reason = scheduledBlockReason(entry, usage, spans, now) || 'block';
@@ -2944,13 +2990,14 @@ function morningBlockPromptUrl(url) {
 async function sweepTabsForMorningBlock(excludeTabId = null) {
     const data = await chrome.storage.local.get({ targetSites: DEFAULT_TARGETS, overrideGrants: {} });
     const granted = grantedDomainsIn(data.overrideGrants, Date.now());
+    const hasPass = await linkBypassPassChecker();
     let tabs;
     try { tabs = await chrome.tabs.query({}); } catch { return; }
     await Promise.all(tabs.map(async tab => {
         if (tab.id === excludeTabId) return;
         try {
             const tabDomain = getDomain(tab.url);
-            if (tabDomain && data.targetSites.includes(tabDomain) && !granted.has(tabDomain)) {
+            if (tabDomain && data.targetSites.includes(tabDomain) && !granted.has(tabDomain) && !hasPass(tabDomain, tab.url)) {
                 await redirectToPrompt(tab.id, morningBlockPromptUrl(tab.url));
             }
         } catch (e) {}
