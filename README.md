@@ -10,12 +10,15 @@ A browser extension designed to bring intentionality to your browsing habits. In
     - **Video Count**: Limit usage by the number of videos watched (YouTube support).
 - **Enforced Breaks**: Once a session ends, a cooldown period prevents immediate re-entry, helping break the loop of compulsive checking.
 - **Reminders**: Write your own reminders in Settings. The intervention screen shows a different one each visit, with tags like `{site}`, `{visits}`, `{time}` and `{day}` filled in live. Off by default.
-- **Scheduled Limits**: Cap or fully block all target sites on chosen days and times.
+- **Scheduled Limits**: Cap or fully block target sites on chosen days and times, or all day. Each limit can cover all your sites or just some, and can cap time, count (such as YouTube videos) or both, whichever runs out first. Limits can depend on your Half Full tasks, where the most specific matching pattern wins.
 - **Morning Blocking**: After your first browsing of the day, all target sites stay blocked for a set number of minutes (default 30), or until a set time (default 11:00 AM), whichever comes first. Browsing before 4 AM counts as the night before. Off by default.
-- **Emergency Override**: A way out of a cooldown, one of two kinds: a few emergency passes a week (default 2 × 5 minutes, resets Monday), or the classic quick Extend (N seconds, unlimited). Off by default for new installs; existing Extend settings carry over.
-- **Block Short-Form Content**: Outright blocks for YouTube Shorts, Instagram Reels, Facebook Reels and TikTok, whether or not the site is a target site.
+- **Always Blocked switch**: Per site, choose whether each visit asks for a session or the site is free and only blocked by your time limits. Global rules can force this on or off for every site.
+- **Link Bypass**: On supported sites (YouTube, Reddit, Instagram and more), opening a specific post or video from a link skips the prompt while homepages still ask. Off by default.
+- **Emergency Override**: Works on every block screen, including time limits, morning blocking, short-form blocks and cooldowns. One of two kinds: a few emergency passes a week (default 2 × 5 minutes, resets Monday), or the classic quick Extend (N seconds, unlimited). Off by default for new installs; existing Extend settings carry over.
+- **Block Short-Form Content**: Outright blocks for YouTube Shorts, Instagram Reels, Facebook Reels and TikTok, whether or not the site is a target site, and hides their links and shelves on the page so they never tempt you.
+- **Tabbed Settings**: Sites, Configuration, Time Limits, Shorts and Bypass tabs, with Half Full sign-in at the top of Time Limits.
 - **Close Tab**: Every block screen has a quiet Close Tab button, usable even while the input delay counts down.
-- **Customizable**: Manage your own list of target sites and configure cooldown durations via the settings page.
+- **Customizable**: Manage your own list of target sites and configure a single cooldown via the settings page.
 
 ## Installation
 

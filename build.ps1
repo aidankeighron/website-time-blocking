@@ -13,7 +13,7 @@ $version    = (Get-Content (Join-Path $projectDir 'manifest.json') | ConvertFrom
 $chromeZip  = Join-Path $parentDir "wtb-chrome-v$version.zip"
 $firefoxZip = Join-Path $projectDir "wtb-firefox-v$version.zip"
 
-$excludeDirs = @('node_modules', '.git', 'playwright-report', 'test-results', 'tests', '.claude', '.github')
+$excludeDirs = @('node_modules', '.git', 'playwright-report', 'test-results', 'tests', '.claude', '.github', 'plans')
 
 function Get-ExtFiles($sourceDir) {
     Get-ChildItem -Path $sourceDir -Recurse -File | Where-Object {
