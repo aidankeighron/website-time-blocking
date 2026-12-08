@@ -652,6 +652,9 @@ async function syncScheduledLimitAlarms() {
     }
 }
 
+// Emergency grants (overrideGrants, spec 03) are deliberately NOT sessions and are not checked
+// here: time spent under an emergency pass is never billed to scheduled-limit usage (billing it
+// would exhaust a cap right after the escape was used).
 // Per-type "is this session currently granting the user access to the site" check, used only
 // for span open/close decisions — mirrors, but does not modify, checkAccess's own allow-vs-
 // redirect conditions for each session type.
@@ -981,8 +984,10 @@ function shortFormPromptUrl(url, kind) {
 async function sweepTabsForShortForm() {
     let tabs;
     try { tabs = await chrome.tabs.query({}); } catch { return; }
+    const granted = await activeGrantDomains();
     await Promise.all(tabs.map(async tab => {
         try {
+            if (granted.has(getDomain(tab.url))) return;
             const kind = tab.url && await shortFormBlockFor(tab.url);
             if (kind) await redirectToPrompt(tab.id, shortFormPromptUrl(tab.url, kind));
         } catch (e) {}
@@ -993,6 +998,7 @@ async function sweepTabsForShortForm() {
 // Owned by spec 03 (adds the emergency-grant check here) / 08.
 async function guardShortForm(tabId, url, domain) {
     const kind = await shortFormBlockFor(url);
+    if (kind && await hasActiveGrant(domain)) return false; // emergency grant (spec 03)
     if (kind) {
         await redirectToPrompt(tabId, shortFormPromptUrl(url, kind));
         return true;
@@ -1209,7 +1215,7 @@ async function loadAccessContext(tabId, url, domain, nav = {}) {
     const data = await chrome.storage.local.get([
         'activeSessions', 'cooldowns', 'countCooldown', 'durationCooldown', 'cooldownMinutes',
         'scheduledLimits', 'scheduledUsage', 'scheduledSpanStart', 'scheduledSpanLastLiveness',
-        'siteSettings', 'globalRules',
+        'siteSettings', 'globalRules', 'overrideGrants',
     ]);
     const catalog = globalThis.WTBSites || null;
     return {
@@ -1223,6 +1229,7 @@ async function loadAccessContext(tabId, url, domain, nav = {}) {
         scheduledUsage: data.scheduledUsage || {},
         spanStart: data.scheduledSpanStart ?? null,
         lastLiveness: data.scheduledSpanLastLiveness ?? null,
+        grants: data.overrideGrants || {},
         site: resolveSiteSettings(domain, data),
         catalogEntry: catalog ? catalog.lookup(domain) : null,
     };
@@ -1238,7 +1245,15 @@ async function stageRecordActivity(ctx) {
 }
 
 // Owned by spec 03. Emergency grant active for this domain -> ALLOW (bypasses everything below).
+// An expired grant is deleted here (we're inside the queue). The grant never touches the
+// domain's session or cooldown, so whatever was in force before simply resumes once it ends.
 async function stageEmergencyGrant(ctx) {
+    const { domain, now, grants } = ctx;
+    const grant = grants[domain];
+    if (!grant) return undefined;
+    if (isGrantActive(grant, now)) return ALLOW;
+    delete grants[domain];
+    await chrome.storage.local.set({ overrideGrants: grants });
     return undefined;
 }
 
@@ -1637,10 +1652,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
              // until some unrelated event happens to touch it.
              await syncSpanState(Date.now());
 
-             // Redirect pages immediately
+             // Redirect pages immediately (not while an emergency grant covers the domain).
+             const granted = await activeGrantDomains();
              await Promise.all(tabs.map(async tab => {
                  try {
-                     if (getDomain(tab.url) === domain) {
+                     if (getDomain(tab.url) === domain && !granted.has(domain)) {
                           const promptUrl = chrome.runtime.getURL(`prompt.html?url=${encodeURIComponent(tab.url)}&msg=Time%20Up`);
                           await redirectToPrompt(tab.id, promptUrl);
                      }
@@ -1683,10 +1699,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
             const entry = blocking[0];
             const targetSites = data.targetSites;
             const tabs = await chrome.tabs.query({});
+            const granted = await activeGrantDomains(now);
             await Promise.all(tabs.map(async tab => {
                 try {
                     const tabDomain = getDomain(tab.url);
-                    if (tabDomain && targetSites.includes(tabDomain)) {
+                    if (tabDomain && targetSites.includes(tabDomain) && !granted.has(tabDomain)) {
                         const promptUrl = chrome.runtime.getURL(
                             `prompt.html?url=${encodeURIComponent(tab.url)}&msg=SCHEDULED_LIMIT&limitId=${encodeURIComponent(entry.id)}`
                         );
@@ -1700,6 +1717,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
         // window-end if still active), if it still exists.
         const stillExists = entries.find(e => e.id === limitId);
         if (stillExists) scheduleSingleEntryAlarm(stillExists, usage, spanStart, lastLiveness, now);
+    } else if (alarm.name.startsWith('override_')) {
+        await endEmergencyGrant(alarm.name.slice('override_'.length));
     }
 });
 
@@ -1815,7 +1834,13 @@ chrome.tabs.onReplaced.addListener(async (addedTabId, removedTabId) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === 'startSession') {
+    if (message.action === 'useEmergencyOverride') {
+        const originTabId = sender.tab ? sender.tab.id : null;
+        useEmergencyOverride(message.url, originTabId)
+            .then(r => sendResponse(r))
+            .catch(err => sendResponse({ success: false, error: err.message }));
+        return true;
+    } else if (message.action === 'startSession') {
         const originTabId = sender.tab ? sender.tab.id : null;
         startSession(message.url, message.type, message.value, message.origin, originTabId).then((success) => {
             sendResponse({ success: success });
@@ -1866,6 +1891,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             .then(state => sendResponse(state))
             .catch(() => sendResponse(null));
         return true;
+    } else if (message.action === 'openBypassSettings') {
+        // "Emergency overrides are off · turn on in Settings" link on the block screens.
+        new Promise(resolve => resolve(chrome.tabs.create({ url: chrome.runtime.getURL('options.html#bypass') })))
+            .then(() => sendResponse({ success: true }))
+            .catch(() => sendResponse({ success: false }));
+        return true;
     } else if (message.action === 'closeTab') {
         // "Close Tab" button on the block screen. Extension pages can't reliably window.close()
         // a tab they didn't open, so the background closes the sender's tab instead.
@@ -1905,7 +1936,24 @@ const MIGRATIONS = [
             };
         },
     },
-    // { id: '2.0-override-split',  run: ... }                                         // added by 03
+    // Spec 03: Emergency passes and Quick extend become two independent switches.
+    // quickExtendEnabled = the v1.38 switch was on with type 'extend';
+    // emergencyEnabled   = (on with type 'emergency') || EMERGENCY_DEFAULT_ON (README Q1: on).
+    // A key the user already saved (options writes the new keys) is left alone. Legacy keys stay.
+    {
+        id: '2.0-override-split',
+        run: async (data) => {
+            const legacy = legacyOverrideSettings(data);
+            const out = {};
+            if (typeof data.quickExtendEnabled !== 'boolean') {
+                out.quickExtendEnabled = legacy.enabled && legacy.type === 'extend';
+            }
+            if (typeof data.emergencyEnabled !== 'boolean') {
+                out.emergencyEnabled = (legacy.enabled && legacy.type === 'emergency') || EMERGENCY_DEFAULT_ON;
+            }
+            return out;
+        },
+    },
     // { id: '2.0-per-limit-spans', run: ... }                                         // added by 05
 ];
 
@@ -2042,17 +2090,24 @@ async function getSessionCaps(now = Date.now()) {
     return { maxMinutes, maxVideos, durationCapMinutes, limits };
 }
 
-// --- Emergency Override ---
-// One setting with two kinds of way out of a cooldown (it replaced the standalone Extend
-// setting in v1.38):
-//   - 'extend':    the old Extend button, "Use for N seconds" (extensionDuration), unlimited,
-//                  only on a duration cooldown.
-//   - 'emergency': a few longer passes a week (emergencyOverridesPerWeek x
-//                  emergencyOverrideMinutes), on any cooldown. Weeks start Monday.
-// Both grant a short duration session (origin 'extend' / 'emergency'). When it ends, the
-// ORIGINAL cooldown resumes instead of a new one starting (see isCooldownBypassOrigin).
-// Storage: overrideEnabled, overrideType, extensionDuration, emergencyOverrideMinutes,
-// emergencyOverridesPerWeek, emergencyOverrideUsage = { weekKey, used }.
+// --- Emergency Override (spec 03) ---
+// Two independent ways out, each with its own switch (v2.0; before that one switch + a type):
+//   - Emergency passes (emergencyEnabled, default ON): a few passes a week
+//     (emergencyOverridesPerWeek x emergencyOverrideMinutes), usable from EVERY block screen
+//     (short-form, scheduled limit, morning block, cooldown). Weeks start Monday.
+//     A pass is NOT a session: it writes overrideGrants[domain] = { startTime, endTime } plus an
+//     alarm `override_<domain>`. Stage 0 of the access pipeline and every tab sweep let a granted
+//     domain through. It never touches activeSessions / cooldowns, so when it ends whatever was
+//     in force (limit, morning block, cooldown, picker, or a still-valid session) takes over.
+//     Not billed to scheduled-limit usage (see isSessionGrantingAccess).
+//   - Quick extend (quickExtendEnabled): the old Extend button, "Use for N seconds"
+//     (extensionDuration), unlimited, only on a duration cooldown. A short duration session with
+//     origin 'extend'; when it ends the ORIGINAL cooldown resumes (see isCooldownBypassOrigin).
+// Storage: emergencyEnabled, quickExtendEnabled, extensionDuration, emergencyOverrideMinutes,
+// emergencyOverridesPerWeek, emergencyOverrideUsage = { weekKey, used },
+// overrideGrants = { [domain]: { startTime, endTime } }.
+// Legacy (kept, read as fallback before the '2.0-override-split' migration): overrideEnabled,
+// overrideType ('extend' | 'emergency').
 const OVERRIDE_DEFAULTS = {
     overrideEnabled: false,
     overrideType: 'emergency',
@@ -2060,9 +2115,12 @@ const OVERRIDE_DEFAULTS = {
     emergencyOverrideMinutes: 5,
     emergencyOverridesPerWeek: 2,
 };
+// README open question 1 (recommended answer): emergency passes are on for everyone in 2.0.
+const EMERGENCY_DEFAULT_ON = true;
 const HARD_MAX_EMERGENCY_MINUTES = 24 * 60;
 const HARD_MAX_EMERGENCY_PER_WEEK = 100;
 
+// 'emergency' stays for v1.38 emergency sessions still sitting in storage after an update.
 function isCooldownBypassOrigin(origin) {
     return origin === 'extend' || origin === 'emergency';
 }
@@ -2075,10 +2133,9 @@ function weekStartKey(ms) {
     return localDateKey(d.getTime());
 }
 
-// Pure: the effective override settings. Before v1.38 there was only extensionDuration
-// (0 = off). If the onInstalled migration hasn't written the new keys yet, a saved legacy value
-// decides; with nothing saved at all it's off (a brand-new install).
-function resolveOverrideSettings(data) {
+// Pure: the v1.38 single-switch settings, { enabled, type }. Before v1.38 there was only
+// extensionDuration (0 = off); with nothing saved at all it's off.
+function legacyOverrideSettings(data) {
     let enabled = data.overrideEnabled;
     let type = data.overrideType;
     if (typeof enabled !== 'boolean') {
@@ -2086,34 +2143,144 @@ function resolveOverrideSettings(data) {
         enabled = typeof legacy === 'number' && legacy > 0;
         if (enabled) type = 'extend';
     }
-    type = type === 'extend' ? 'extend' : 'emergency';
+    return { enabled, type: type === 'extend' ? 'extend' : 'emergency' };
+}
+
+// Pure: the effective override settings. New keys win; before the migration has run, the
+// legacy keys decide Quick extend and emergency passes default to on.
+function resolveOverrideSettings(data) {
+    const legacy = legacyOverrideSettings(data);
+    const emergencyEnabled = typeof data.emergencyEnabled === 'boolean'
+        ? data.emergencyEnabled
+        : ((legacy.enabled && legacy.type === 'emergency') || EMERGENCY_DEFAULT_ON);
+    const quickExtendEnabled = typeof data.quickExtendEnabled === 'boolean'
+        ? data.quickExtendEnabled
+        : (legacy.enabled && legacy.type === 'extend');
     const extensionSeconds = Number.isFinite(Number(data.extensionDuration)) && Number(data.extensionDuration) > 0
         ? Number(data.extensionDuration) : OVERRIDE_DEFAULTS.extensionDuration;
     return {
-        mode: enabled ? type : 'off',
-        type,
+        emergencyEnabled,
+        quickExtendEnabled,
         extensionSeconds,
         emergencyMinutes: clampSetting(data.emergencyOverrideMinutes ?? OVERRIDE_DEFAULTS.emergencyOverrideMinutes, HARD_MAX_EMERGENCY_MINUTES),
         perWeek: clampSetting(data.emergencyOverridesPerWeek ?? OVERRIDE_DEFAULTS.emergencyOverridesPerWeek, HARD_MAX_EMERGENCY_PER_WEEK),
     };
 }
 
+// { emergency: { enabled, minutes, perWeek, used, remaining, weekKey }, extend: { enabled, seconds } }
 async function getOverrideStatus(now = Date.now()) {
     const data = await chrome.storage.local.get([
-        'overrideEnabled', 'overrideType', 'extensionDuration',
+        'overrideEnabled', 'overrideType', 'emergencyEnabled', 'quickExtendEnabled', 'extensionDuration',
         'emergencyOverrideMinutes', 'emergencyOverridesPerWeek', 'emergencyOverrideUsage',
     ]);
     const settings = resolveOverrideSettings(data);
     const weekKey = weekStartKey(now);
     const usage = data.emergencyOverrideUsage;
     const used = usage && usage.weekKey === weekKey ? (Number(usage.used) || 0) : 0;
-    return { ...settings, weekKey, used, remaining: Math.max(0, settings.perWeek - used) };
+    return {
+        emergency: {
+            enabled: settings.emergencyEnabled,
+            minutes: settings.emergencyMinutes,
+            perWeek: settings.perWeek,
+            used,
+            remaining: Math.max(0, settings.perWeek - used),
+            weekKey,
+        },
+        extend: { enabled: settings.quickExtendEnabled, seconds: settings.extensionSeconds },
+    };
 }
 
-// Runs from onInstalled. New installs start with no override at all. Existing users (any
-// other reason: update, browser update, reload) keep exactly what they had: their Extend
-// seconds, or off if they'd set Extension Duration to 0. Runs once: skipped when the new
-// keys already exist.
+// --- Emergency grants ---
+function isGrantActive(grant, now = Date.now()) {
+    return !!grant && typeof grant.endTime === 'number' && now < grant.endTime;
+}
+
+// Pure: Set of domains whose grant is still running.
+function grantedDomainsIn(grants, now = Date.now()) {
+    const set = new Set();
+    for (const [domain, grant] of Object.entries(grants || {})) {
+        if (isGrantActive(grant, now)) set.add(domain);
+    }
+    return set;
+}
+
+// For tab sweeps: read overrideGrants once per sweep.
+async function activeGrantDomains(now = Date.now()) {
+    const data = await chrome.storage.local.get({ overrideGrants: {} });
+    return grantedDomainsIn(data.overrideGrants, now);
+}
+
+async function hasActiveGrant(domain, now = Date.now()) {
+    if (!domain) return false;
+    return (await activeGrantDomains(now)).has(domain);
+}
+
+// Spends one of the week's passes and grants `minutes` of unrestricted access to the URL's
+// domain. Allowed during any block (short-form, scheduled limit, morning block, cooldown).
+// A domain whose grant is still running is just let through again without spending a use.
+async function useEmergencyOverrideInternal(url, originTabId) {
+    const domain = getDomain(url);
+    if (!domain) return { success: false, error: 'Invalid URL.' };
+    const now = Date.now();
+    const data = await chrome.storage.local.get({ overrideGrants: {} });
+    const grants = data.overrideGrants || {};
+    for (const d of Object.keys(grants)) {
+        if (!isGrantActive(grants[d], now)) delete grants[d];
+    }
+    if (grants[domain]) return { success: true, endTime: grants[domain].endTime };
+
+    const { emergency } = await getOverrideStatus(now);
+    if (!emergency.enabled) return { success: false, error: 'Emergency overrides are off.' };
+    if (emergency.remaining <= 0) return { success: false, error: 'No emergency overrides left this week.' };
+
+    const endTime = now + emergency.minutes * 60 * 1000;
+    grants[domain] = { startTime: now, endTime };
+    await chrome.storage.local.set({
+        overrideGrants: grants,
+        emergencyOverrideUsage: { weekKey: emergency.weekKey, used: emergency.used + 1 },
+    });
+    chrome.alarms.create(`override_${domain}`, { when: endTime });
+    return { success: true, endTime };
+}
+
+function useEmergencyOverride(url, originTabId) {
+    return enqueueSessionOp(() => useEmergencyOverrideInternal(url, originTabId));
+}
+
+// Alarm `override_<domain>`: drop the grant, then re-check every tab on that domain so whatever
+// block is in force takes over (a still-valid session simply allows). The re-checks run after
+// the queue op, not inside it (guardNavigation enqueues its own check).
+async function endEmergencyGrant(domain) {
+    const ended = await enqueueSessionOp(async () => {
+        const now = Date.now();
+        const data = await chrome.storage.local.get({ overrideGrants: {} });
+        const grants = data.overrideGrants || {};
+        const grant = grants[domain];
+        if (!grant) return true;
+        if (isGrantActive(grant, now + 1000)) {
+            // Fired early (or a newer grant replaced it): wait for the real end.
+            chrome.alarms.create(`override_${domain}`, { when: grant.endTime });
+            return false;
+        }
+        delete grants[domain];
+        await chrome.storage.local.set({ overrideGrants: grants });
+        return true;
+    });
+    if (!ended) return;
+    let tabs;
+    try { tabs = await chrome.tabs.query({}); } catch { return; }
+    for (const tab of tabs) {
+        try {
+            if (tab.url && getDomain(tab.url) === domain) await guardNavigation(tab.id, tab.url, domain);
+        } catch (e) {}
+    }
+}
+
+// v1.38 migration of the pre-1.38 extensionDuration into the legacy single-switch keys; runs
+// from onInstalled BEFORE runMigrations, whose '2.0-override-split' then derives
+// quickExtendEnabled / emergencyEnabled from these. New installs: switch off. Existing users
+// (any other reason: update, browser update, reload) keep their Extend seconds, or off if
+// they'd set Extension Duration to 0. Runs once: skipped when the legacy keys already exist.
 async function migrateOverrideSettings(reason) {
     const data = await chrome.storage.local.get(['overrideEnabled', 'extensionDuration']);
     if (typeof data.overrideEnabled === 'boolean') return;
@@ -2244,14 +2411,15 @@ function morningBlockPromptUrl(url) {
 // the morning block starts from a non-target navigation or a browser restart, so a target site
 // left open overnight doesn't stay usable.
 async function sweepTabsForMorningBlock(excludeTabId = null) {
-    const data = await chrome.storage.local.get({ targetSites: DEFAULT_TARGETS });
+    const data = await chrome.storage.local.get({ targetSites: DEFAULT_TARGETS, overrideGrants: {} });
+    const granted = grantedDomainsIn(data.overrideGrants, Date.now());
     let tabs;
     try { tabs = await chrome.tabs.query({}); } catch { return; }
     await Promise.all(tabs.map(async tab => {
         if (tab.id === excludeTabId) return;
         try {
             const tabDomain = getDomain(tab.url);
-            if (tabDomain && data.targetSites.includes(tabDomain)) {
+            if (tabDomain && data.targetSites.includes(tabDomain) && !granted.has(tabDomain)) {
                 await redirectToPrompt(tab.id, morningBlockPromptUrl(tab.url));
             }
         } catch (e) {}
@@ -2267,6 +2435,10 @@ async function startSessionInternal(url, type, value, origin, originTabId) {
     const domain = getDomain(url);
     if (!domain) return false;
 
+    // Back-compat for block screens rendered by v1.38 (still open after the update): an
+    // emergency "session" is now a grant, exempt from every block below.
+    if (origin === 'emergency') return (await useEmergencyOverrideInternal(url, originTabId)).success;
+
     // No session of any kind can start during morning blocking. A tab can only get here from a
     // block screen rendered before the morning block began; send it to the morning screen.
     if (await getActiveMorningBlock()) {
@@ -2274,16 +2446,8 @@ async function startSessionInternal(url, type, value, origin, originTabId) {
         return false;
     }
 
-    // Emergency overrides are a counted weekly allowance, so the background decides the length
-    // and spends the use; whatever the page sent as `value` is ignored.
-    let emergencyUsage = null;
-    if (origin === 'emergency') {
-        const status = await getOverrideStatus();
-        if (status.mode !== 'emergency' || status.remaining <= 0) return false;
-        type = 'duration';
-        value = status.emergencyMinutes;
-        emergencyUsage = { weekKey: status.weekKey, used: status.used + 1 };
-    }
+    // Quick extend only while it's switched on (a stale cooldown screen may still show it).
+    if (origin === 'extend' && !(await getOverrideStatus()).extend.enabled) return false;
 
     // Silently trim oversized requests (see getSessionCaps). Extend/Finish grants are tiny
     // one-off windows from the cooldown screen and only get the hard ceilings.
@@ -2355,11 +2519,7 @@ async function startSessionInternal(url, type, value, origin, originTabId) {
     }
 
     sessions[domain] = session;
-    if (emergencyUsage) {
-        await chrome.storage.local.set({ activeSessions: sessions, emergencyOverrideUsage: emergencyUsage });
-    } else {
-        await chrome.storage.local.set({ activeSessions: sessions });
-    }
+    await chrome.storage.local.set({ activeSessions: sessions });
 
     // Only a genuinely fresh session pick (the initial duration/count picker on the block
     // screen) syncs to other blocked tabs. Extend and Finish Video/Post — both of which can
@@ -2383,5 +2543,7 @@ if (typeof jest !== 'undefined') {
         ACCESS_STAGES, MIGRATIONS, runMigrations, resolveSiteSettings, SITE_DEFAULTS,
         loadAccessContext, checkAccessSerialized, guardShortForm,
         cooldownMinutesOf,
+        resolveOverrideSettings, getOverrideStatus, useEmergencyOverride, endEmergencyGrant,
+        grantedDomainsIn,
     };
 }

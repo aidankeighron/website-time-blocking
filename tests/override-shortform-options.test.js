@@ -32,56 +32,99 @@ const $ = id => document.getElementById(id);
 function flip(el, checked) { el.checked = checked; el.dispatchEvent(new Event('change')); }
 
 describe('Emergency Override', () => {
-    test('new user: off, Emergency passes preselected with 2 x 5 min', () => {
-        setup({ overrideEnabled: false, overrideType: 'emergency' });
-        expect($('override-enabled').checked).toBe(false);
-        expect($('override-editor').hidden).toBe(true);
+    // Spec 03: two independent switches (Emergency passes, Quick extend) under the section's
+    // header switch; the segmented control picks which one's fields are shown.
+    test('new install (migrated): emergency passes on by default, 2 x 5 min, quick extend off', () => {
+        setup({ overrideEnabled: false, overrideType: 'emergency', emergencyEnabled: true, quickExtendEnabled: false });
+        expect($('override-enabled').checked).toBe(true);
+        expect($('override-editor').hidden).toBe(false);
         expect($('override-type-emergency').checked).toBe(true);
+        expect($('emergency-enabled').checked).toBe(true);
+        expect($('quick-extend-enabled').checked).toBe(false);
         expect($('emergency-per-week').value).toBe('2');
         expect($('emergency-minutes').value).toBe('5');
         expect($('override-extend-fields').hidden).toBe(true);
+        expect($('emergency-left').textContent).toBe('2 of 2 left this week.');
     });
 
-    test('migrated Extend user sees Extend with their seconds', () => {
+    test('not migrated yet: emergency passes default on, the v1.38 switch decides quick extend', () => {
         setup({ overrideEnabled: true, overrideType: 'extend', extensionDuration: 45 });
+        expect($('emergency-enabled').checked).toBe(true);
+        expect($('quick-extend-enabled').checked).toBe(true);
+        expect($('extension-duration').value).toBe('45');
+        setup({ overrideEnabled: false, overrideType: 'emergency' });
+        expect($('emergency-enabled').checked).toBe(true);
+        expect($('quick-extend-enabled').checked).toBe(false);
+    });
+
+    test('not migrated yet: the pre-1.38 Extension Duration decides quick extend', () => {
+        setup({ extensionDuration: 20 });
+        expect($('quick-extend-enabled').checked).toBe(true);
+        setup({ extensionDuration: 0 });
+        expect($('quick-extend-enabled').checked).toBe(false);
+    });
+
+    test('only quick extend on: its fields are shown first', () => {
+        setup({ emergencyEnabled: false, quickExtendEnabled: true, extensionDuration: 45 });
         expect($('override-enabled').checked).toBe(true);
         expect($('override-type-extend').checked).toBe(true);
-        expect($('extension-duration').value).toBe('45');
         expect($('override-emergency-fields').hidden).toBe(true);
         expect($('override-extend-fields').hidden).toBe(false);
     });
 
-    test('not migrated yet: the old Extension Duration decides', () => {
-        setup({ extensionDuration: 20 });
+    test('both off: header switch off, editor hidden', () => {
+        setup({ emergencyEnabled: false, quickExtendEnabled: false });
+        expect($('override-enabled').checked).toBe(false);
+        expect($('override-editor').hidden).toBe(true);
+    });
+
+    test('each switch saves immediately and independently', () => {
+        setup({ emergencyEnabled: true, quickExtendEnabled: false });
+        flip($('override-type-extend'), true);
+        expect($('override-extend-fields').hidden).toBe(false);
+        flip($('quick-extend-enabled'), true);
+        expect(store).toMatchObject({ emergencyEnabled: true, quickExtendEnabled: true });
+        flip($('emergency-enabled'), false);
+        expect(store).toMatchObject({ emergencyEnabled: false, quickExtendEnabled: true });
         expect($('override-enabled').checked).toBe(true);
-        expect($('override-type-extend').checked).toBe(true);
-        setup({ extensionDuration: 0 });
+        flip($('quick-extend-enabled'), false);
+        expect(store.quickExtendEnabled).toBe(false);
         expect($('override-enabled').checked).toBe(false);
     });
 
-    test('the switch and the kind save immediately', () => {
-        setup({ overrideEnabled: false, overrideType: 'emergency' });
-        flip($('override-enabled'), true);
-        expect(store).toMatchObject({ overrideEnabled: true, overrideType: 'emergency' });
-        expect($('override-editor').hidden).toBe(false);
-        flip($('override-type-extend'), true);
-        expect(store.overrideType).toBe('extend');
-        expect($('override-extend-fields').hidden).toBe(false);
+    test('header switch: off turns both off, on turns emergency passes on', () => {
+        setup({ emergencyEnabled: true, quickExtendEnabled: true });
         flip($('override-enabled'), false);
-        expect(store.overrideEnabled).toBe(false);
+        expect(store).toMatchObject({ emergencyEnabled: false, quickExtendEnabled: false });
+        expect($('override-editor').hidden).toBe(true);
+        flip($('override-enabled'), true);
+        expect(store).toMatchObject({ emergencyEnabled: true, quickExtendEnabled: false });
+        expect($('override-editor').hidden).toBe(false);
+        expect($('emergency-enabled').checked).toBe(true);
     });
 
-    test('Save stores the numbers, clamped', () => {
-        setup({ overrideEnabled: true, overrideType: 'emergency' });
-        $('emergency-per-week').value = '3';
-        $('emergency-minutes').value = '10';
-        $('extension-duration').value = '0';
-        $('save-override').click();
+    test('numbers save on change, clamped', () => {
+        setup({ emergencyEnabled: true });
+        const change = (id, v) => { $(id).value = v; $(id).dispatchEvent(new Event('change')); };
+        change('emergency-per-week', '3');
+        change('emergency-minutes', '10');
+        change('extension-duration', '0');
         expect(store).toMatchObject({ emergencyOverridesPerWeek: 3, emergencyOverrideMinutes: 10, extensionDuration: 1 });
-        $('emergency-per-week').value = '999';
-        $('emergency-minutes').value = '';
-        $('save-override').click();
+        expect($('emergency-left').textContent).toBe('3 of 3 left this week.');
+        change('emergency-per-week', '999');
+        change('emergency-minutes', '');
         expect(store).toMatchObject({ emergencyOverridesPerWeek: 100, emergencyOverrideMinutes: 5 });
+        expect($('emergency-per-week').value).toBe('100');
+        expect($('save-override')).toBeNull();
+    });
+
+    test('"N of M left this week" counts this week\'s uses only', () => {
+        const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+        const weekKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        setup({ emergencyEnabled: true, emergencyOverridesPerWeek: 3, emergencyOverrideUsage: { weekKey, used: 1 } });
+        expect($('emergency-left').textContent).toBe('2 of 3 left this week.');
+        setup({ emergencyEnabled: true, emergencyOverridesPerWeek: 3, emergencyOverrideUsage: { weekKey: '2001-01-01', used: 3 } });
+        expect($('emergency-left').textContent).toBe('3 of 3 left this week.');
     });
 
     test('the old Extension Duration field is gone from Configuration', () => {

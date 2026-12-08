@@ -74,7 +74,7 @@ const TIPS = [
     { text: 'Tip: Use Duration mode to set a timer, the site blocks when time runs out.' },
     { text: 'Tip: Count mode on YouTube lets you limit yourself to a set number of videos.' },
     { text: 'Tip: Scheduled Limits block sites during specific hours, like a daily focus window.' },
-    { text: 'Tip: Emergency Override in Settings gives you a few short passes a week, or a quick Extend.' },
+    { text: 'Tip: Emergency passes (Settings, Bypass tab) lift any block for a few minutes, a few times a week.' },
     { text: 'Tip: "Finish Video/Post" lets you wrap up what you were watching before locking out.' },
     { text: 'Tip: Input Delay adds a pause before you can confirm, a moment to reconsider.' },
     { text: 'Tip: Add multiple sites to the block list and manage them all from Settings.' },
@@ -135,6 +135,9 @@ function navigateToSite() {
 // closes the tab (extension pages can't reliably window.close() a tab they didn't open);
 // window.close() is only a fallback.
 const CLOSE_TAB_HTML = '<button id="close-tab-btn" type="button">Close Tab</button>';
+// Placeholder for the shared emergency override section (see renderEmergencySection). Defined
+// before init() runs: the short-form screen renders synchronously from it.
+const EMERGENCY_SECTION_HTML = '<div id="emergency-section" class="extension-section emergency-section" hidden></div>';
 
 function wireCloseTabButton() {
     const btn = document.getElementById('close-tab-btn');
@@ -198,7 +201,7 @@ async function showScheduledLimitBlockUI(limitId) {
                 <p><strong>${formatScheduledLimitDaysLocal(entry.days)} · ${startStr} – ${endStr}${isOvernight ? ' (overnight)' : ''}</strong></p>
                 <p>${reasonLine}</p>
                 <p class="small-text">${waitLine}</p>
-                <p class="small-text">All target sites are blocked until then. No session can bypass it.</p>
+                <p class="small-text">All target sites are blocked until then. Only an emergency override can lift this early.</p>
             </div>
             ${hfPattern ? `
             <div class="extension-section">
@@ -209,7 +212,7 @@ async function showScheduledLimitBlockUI(limitId) {
             <div class="time-range-block-info">
                 <p>A scheduled limit is active.</p>
                 <p class="small-text">This is not a countdown you can wait out early, access resumes when this window ends.</p>
-                <p class="small-text">All target sites are blocked until then. No session can bypass it.</p>
+                <p class="small-text">All target sites are blocked until then. Only an emergency override can lift this early.</p>
             </div>`;
     }
 
@@ -218,10 +221,12 @@ async function showScheduledLimitBlockUI(limitId) {
             <h1 class="scheduled-limit-block-title">Access Blocked (Scheduled Limit)</h1>
             <p id="target-site-display">You are trying to access ${escapeHtml(hostname)}</p>
             ${detailHtml}
+            ${EMERGENCY_SECTION_HTML}
             ${CLOSE_TAB_HTML}
         </div>
     ` + '<link rel="stylesheet" href="prompt.css">';
     wireCloseTabButton();
+    renderEmergencySection(document.getElementById('emergency-section'), { delay: await loadInputDelay() });
 
     if (hfPattern) {
         const recheckBtn = document.getElementById('hf-recheck-btn');
@@ -257,14 +262,16 @@ async function showMorningBlockUI() {
             <p id="target-site-display">You are trying to access ${escapeHtml(hostname)}</p>
             <div class="time-range-block-info">
                 <p><strong>Unlocks in <span id="mb-timer">${minutesLeft()}</span> min</strong>, at <span id="mb-until">${untilText()}</span>.</p>
-                <p class="small-text">Give your morning a head start. All target sites are blocked until then, no session can bypass it.</p>
+                <p class="small-text">Give your morning a head start. All target sites are blocked until then. Only an emergency override can lift this early.</p>
             </div>
             <div id="reminder" class="reminder" hidden></div>
+            ${EMERGENCY_SECTION_HTML}
             ${CLOSE_TAB_HTML}
         </div>
     ` + '<link rel="stylesheet" href="prompt.css">';
     wireCloseTabButton();
     showReminder(currentDomain());
+    renderEmergencySection(document.getElementById('emergency-section'), { delay: await loadInputDelay() });
 
     const timerEl = document.getElementById('mb-timer');
     const untilEl = document.getElementById('mb-until');
@@ -296,8 +303,8 @@ async function showMorningBlockUI() {
 }
 
 // --- Short-form content block ---
-// An outright block chosen in Settings (no session or override gets past it). Offers a way
-// back to the platform's regular home page, which then goes through the usual checks.
+// An outright block chosen in Settings (no session gets past it; an emergency override does).
+// Offers a way back to the platform's regular home page, which then goes through the usual checks.
 // A function, not a top-level const: init() runs near the top of this file, before later
 // top-level consts are initialized, and this screen renders synchronously from it.
 function shortFormInfo(kind) {
@@ -318,13 +325,15 @@ function showShortFormBlockUI(kind) {
             <p id="target-site-display">You are trying to access ${escapeHtml(hostname)}</p>
             <div class="time-range-block-info">
                 <p><strong>${escapeHtml(info.name)} ${kind === 'tiktok' ? 'is' : 'are'} blocked in Settings.</strong></p>
-                <p class="small-text">Short-form feeds are built to keep you scrolling. This block has no timer and no override.</p>
+                <p class="small-text">Short-form feeds are built to keep you scrolling. This block has no timer. Only an emergency override can lift this early.</p>
             </div>
             ${info.home ? `<div class="extension-section"><button id="short-form-home-btn">${escapeHtml(info.homeLabel)}</button></div>` : ''}
+            ${EMERGENCY_SECTION_HTML}
             ${CLOSE_TAB_HTML}
         </div>
     ` + '<link rel="stylesheet" href="prompt.css">';
     wireCloseTabButton();
+    loadInputDelay().then(delay => renderEmergencySection(document.getElementById('emergency-section'), { delay }));
     const homeBtn = document.getElementById('short-form-home-btn');
     if (homeBtn) {
         homeBtn.addEventListener('click', () => {
@@ -335,6 +344,10 @@ function showShortFormBlockUI(kind) {
 }
 
 async function init() {
+    // An emergency grant for this domain (made here or in another tab) sends every block
+    // screen through to the site (spec 03, path l).
+    watchGrantsForDomain(currentDomain());
+
     if (msgVal === 'SHORT_FORM') {
         showShortFormBlockUI(params.get('kind'));
         appendTipBar();
@@ -527,13 +540,118 @@ function followActiveSessionIfGranting(activeSessions, domain) {
 // tell "cooldown changed, re-render" apart from "same cooldown, unrelated storage write."
 let renderedCooldownEndTime = null;
 
-// Emergency Override status from the background (mode, lengths, uses left this week). Fetched
-// fresh on every render: a use spent in another tab must show up here.
-const OVERRIDE_OFF = { mode: 'off' };
+// Emergency Override status from the background:
+// { emergency: { enabled, minutes, perWeek, used, remaining, weekKey }, extend: { enabled, seconds } }.
+// Fetched fresh on every render: a use spent in another tab must show up here.
+// A function, not a top-level const: init() runs before later top-level consts are initialized.
+function overrideOff() {
+    return { emergency: { enabled: false, minutes: 0, perWeek: 0, used: 0, remaining: 0 }, extend: { enabled: false, seconds: 0 } };
+}
 function loadOverrideStatus() {
     return _sendMessage({ action: 'getOverrideStatus' })
-        .then(st => (st && st.mode) ? st : OVERRIDE_OFF)
-        .catch(() => OVERRIDE_OFF);
+        .then(st => (st && st.emergency && st.extend) ? st : overrideOff())
+        .catch(() => overrideOff());
+}
+
+async function loadInputDelay() {
+    const data = await _storageGet(['inputDelay']).catch(() => ({}));
+    return inputDelayOf(data);
+}
+
+// --- Emergency override section (spec 03) ---
+// One renderer shared by every block screen (short-form, scheduled limit, morning, cooldown).
+// Screens put EMERGENCY_SECTION_HTML (defined above init()) where the section goes and call
+// renderEmergencySection.
+
+// `status` is optional (the cooldown screen already fetched it). The button is held back by the
+// input delay like the other bypass buttons. Clicking spends one of the week's passes (the
+// background decides the length) and goes through to the site; on failure the section is
+// re-rendered from fresh status.
+async function renderEmergencySection(container, { delay = 0, status = null } = {}) {
+    if (!container) return;
+    const st = status || await loadOverrideStatus();
+    const e = st.emergency;
+    if (!container.isConnected || navigating) return;
+    container.innerHTML = '';
+    container.hidden = false;
+
+    if (!e.enabled) {
+        const link = document.createElement('a');
+        link.href = '#';
+        link.id = 'emergency-settings-link';
+        link.className = 'small-text override-note override-settings-link';
+        link.textContent = 'Emergency overrides are off · turn on in Settings';
+        link.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            _sendMessage({ action: 'openBypassSettings' }).catch(() => {});
+        });
+        container.appendChild(link);
+        return;
+    }
+
+    const note = document.createElement('p');
+    note.className = 'small-text override-note';
+    if (e.remaining <= 0) {
+        note.textContent = 'No emergency overrides left this week. They reset on Monday.';
+        container.appendChild(note);
+        return;
+    }
+
+    const label = `Emergency override · ${e.minutes} min`;
+    const btn = document.createElement('button');
+    btn.id = 'emergency-btn';
+    btn.type = 'button';
+    note.textContent = `${e.remaining} of ${e.perWeek} emergency override${e.perWeek === 1 ? '' : 's'} left this week.`;
+    container.appendChild(btn);
+    container.appendChild(note);
+
+    if (delay > 0) {
+        btn.disabled = true;
+        let timeLeft = delay;
+        btn.textContent = `Wait ${timeLeft}...`;
+        const timer = setInterval(() => {
+            timeLeft--;
+            if (!btn.isConnected) { clearInterval(timer); return; }
+            if (timeLeft <= 0) {
+                clearInterval(timer);
+                btn.disabled = false;
+                btn.textContent = label;
+            } else {
+                btn.textContent = `Wait ${timeLeft}...`;
+            }
+        }, 1000);
+    } else {
+        btn.textContent = label;
+    }
+
+    btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        const r = await _sendMessage({ action: 'useEmergencyOverride', url: intendedUrl }).catch(() => null);
+        if (r && r.success) {
+            navigateToSite();
+        } else {
+            renderEmergencySection(container, { delay: 0 });
+        }
+    });
+}
+
+// Follows an active emergency grant for `domain` through to the site: checked once now (e.g.
+// after Back) and again on every overrideGrants change (a pass used in another tab).
+function grantIsActive(grants, domain) {
+    const g = grants && grants[domain];
+    return !!g && typeof g.endTime === 'number' && Date.now() < g.endTime;
+}
+
+function watchGrantsForDomain(domain) {
+    if (!domain) return;
+    _storageGet(['overrideGrants']).then(data => {
+        if (grantIsActive(data && data.overrideGrants, domain)) navigateToSite();
+    }).catch(() => {});
+    if (!_isExtPage || !chrome.storage || !chrome.storage.onChanged) return;
+    chrome.storage.onChanged.addListener((changes, namespace) => {
+        if (namespace !== 'local' || navigating || !changes.overrideGrants) return;
+        if (grantIsActive(changes.overrideGrants.newValue, domain)) navigateToSite();
+    });
 }
 
 async function renderCooldownUI(endTime, cooldownInfo, delay) {
@@ -616,39 +734,27 @@ function isSpecificContent(url) {
     return false;
 }
 
-function showCooldownUI(endTime, cooldownInfo, delay = 0, overrides = OVERRIDE_OFF) {
+function showCooldownUI(endTime, cooldownInfo, delay = 0, overrides = overrideOff()) {
     const minutesLeft = Math.ceil((endTime - Date.now()) / 60000);
 
-    // Emergency Override setting: either the classic Extend (seconds, duration cooldowns only)
-    // or a few counted emergency passes a week (any cooldown).
-    const canExtend = overrides.mode === 'extend' && cooldownInfo.originalType === 'duration' && overrides.extensionSeconds > 0;
-    const isEmergency = overrides.mode === 'emergency';
-    const canEmergency = isEmergency && overrides.remaining > 0;
+    // Quick extend (seconds, duration cooldowns only) has its own switch; emergency passes are
+    // rendered by the shared emergency section below.
+    const canExtend = overrides.extend.enabled && cooldownInfo.originalType === 'duration' && overrides.extend.seconds > 0;
     const canFinish = isSpecificContent(intendedUrl);
 
-    const extendLabel = `Use for ${overrides.extensionSeconds}s`;
-    const emergencyLabel = `Emergency Override: ${overrides.emergencyMinutes} min`;
+    const extendLabel = `Use for ${overrides.extend.seconds}s`;
     const finishLabel = 'Finish Video/Post';
 
     // [id, label] of every bypass button, in display order.
     const bypassButtons = [];
     if (canExtend) bypassButtons.push(['extend-btn', extendLabel]);
-    if (canEmergency) bypassButtons.push(['emergency-btn', emergencyLabel]);
     if (canFinish) bypassButtons.push(['finish-btn', finishLabel]);
 
-    let emergencyNote = '';
-    if (isEmergency) {
-        emergencyNote = canEmergency
-            ? `<p class="small-text override-note">${overrides.remaining} of ${overrides.perWeek} emergency override${overrides.perWeek === 1 ? '' : 's'} left this week.</p>`
-            : `<p class="small-text override-note">No emergency overrides left this week. They reset on Monday.</p>`;
-    }
-
     let bypassHtml = '';
-    if (bypassButtons.length > 0 || emergencyNote) {
+    if (bypassButtons.length > 0) {
         bypassHtml = `
             <div class="extension-section">
                 ${bypassButtons.map(([id]) => `<button id="${id}" disabled>${delay > 0 ? `Wait ${delay}...` : ''}</button>`).join('')}
-                ${emergencyNote}
             </div>`;
     }
 
@@ -659,10 +765,12 @@ function showCooldownUI(endTime, cooldownInfo, delay = 0, overrides = OVERRIDE_O
             <p class="small-text">Go do something else!</p>
             <div id="reminder" class="reminder" hidden></div>
             ${bypassHtml}
+            ${EMERGENCY_SECTION_HTML}
             ${CLOSE_TAB_HTML}
         </div>
     ` + '<link rel="stylesheet" href="prompt.css">';
     wireCloseTabButton();
+    renderEmergencySection(document.getElementById('emergency-section'), { delay, status: overrides });
 
     const buttons = bypassButtons.map(([id, label]) => {
         const el = document.getElementById(id);
@@ -702,18 +810,10 @@ function showCooldownUI(endTime, cooldownInfo, delay = 0, overrides = OVERRIDE_O
     }
 
     const extendBtn = document.getElementById('extend-btn');
-    const emergencyBtn = document.getElementById('emergency-btn');
     const finishBtn = document.getElementById('finish-btn');
     if (extendBtn) {
         extendBtn.addEventListener('click', () => {
-            startSession('duration', overrides.extensionSeconds / 60, 'extend'); // seconds -> minutes
-        });
-    }
-    if (emergencyBtn) {
-        emergencyBtn.addEventListener('click', () => {
-            emergencyBtn.disabled = true;
-            // Length and the weekly count are decided (and spent) by the background.
-            startSession('duration', overrides.emergencyMinutes, 'emergency');
+            startSession('duration', overrides.extend.seconds / 60, 'extend'); // seconds -> minutes
         });
     }
     if (finishBtn) {
@@ -838,8 +938,8 @@ function startSession(type, value, origin) {
             const errorEl = document.getElementById('error-msg');
             if (errorEl) {
                 errorEl.textContent = (response && response.error) || "Failed to start session.";
-            } else if (origin === 'emergency') {
-                // No override left after all (spent in another tab): re-render with fresh status.
+            } else if (origin === 'extend') {
+                // Quick extend switched off meanwhile: re-render with fresh status.
                 reconcileWithStorage(currentDomain(), true).catch(() => {});
             }
         }

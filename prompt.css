@@ -228,6 +228,15 @@ input[type="number"]:focus {
 
 .override-note { margin: 0 0 var(--space-8); }
 
+/* Shared emergency override section (every block screen) */
+.emergency-section[hidden] { display: none; }
+.extension-section + .emergency-section { margin-top: 0; padding-top: 0; border-top: none; }
+.override-settings-link {
+    display: block;
+    color: var(--alt-foreground-neutral);
+    text-decoration: underline;
+}
+
 /* Scheduled limit / short-form block screens */
 .short-form-block-title,
 .scheduled-limit-block-title {

@@ -1,6 +1,7 @@
 /**
- * v1.37/v1.38 block screens in a real browser: short-form block, Emergency Override passes on
- * the cooldown screen, the Close Tab button, and the morning block screen.
+ * v1.37/v1.38 block screens in a real browser: short-form block, Emergency Override passes (on
+ * the cooldown screen and, since v2.0, every block screen), the Close Tab button, and the
+ * morning block screen.
  */
 const { test, expect } = require('./fixture');
 const { YT_HOME, VIDEO_A, VIDEO_B, SHORTS_A, expectBlocked, waitForSiteAccess } = require('./helpers');
@@ -30,19 +31,34 @@ test('Shorts are not blocked while the switch is off', async ({ page, storage })
 });
 
 test('Emergency override grants access and spends one of the week\'s passes', async ({ page, storage }) => {
-    await storage.set({ cooldowns: cooldownNow(), overrideEnabled: true, overrideType: 'emergency' });
+    await storage.set({ cooldowns: cooldownNow(), emergencyEnabled: true });
     await expectBlocked(page, VIDEO_A);
     await expect(page.locator('.override-note')).toContainText('2 of 2');
     await expect(page.locator('#extend-btn')).toHaveCount(0);
     await page.click('#emergency-btn');
     await waitForSiteAccess(page, 'youtube.com');
-    const data = await storage.get(['emergencyOverrideUsage', 'activeSessions']);
+    const data = await storage.get(['emergencyOverrideUsage', 'overrideGrants', 'cooldowns']);
     expect(data.emergencyOverrideUsage.used).toBe(1);
-    expect(data.activeSessions['youtube.com'].origin).toBe('emergency');
+    // A grant, not a session: the cooldown is left in place and resumes afterwards.
+    expect(data.overrideGrants['youtube.com'].endTime).toBeGreaterThan(Date.now());
+    expect(data.cooldowns['youtube.com']).toBeTruthy();
+});
+
+test('Emergency override lifts a full-block scheduled limit (spec 03)', async ({ page, storage }) => {
+    await storage.set({
+        emergencyEnabled: true,
+        scheduledLimits: [{ id: 'sl_full', days: [0, 1, 2, 3, 4, 5, 6], startHour: 0, startMinute: 0, endHour: 23, endMinute: 59, limitMinutes: 0 }],
+    });
+    await expectBlocked(page, VIDEO_A);
+    await expect(page.locator('h1')).toHaveText('Access Blocked (Scheduled Limit)');
+    await page.click('#emergency-btn');
+    await waitForSiteAccess(page, 'youtube.com');
+    const data = await storage.get(['emergencyOverrideUsage']);
+    expect(data.emergencyOverrideUsage.used).toBe(1);
 });
 
 test('With no passes left the cooldown screen says so and offers no override', async ({ page, storage }) => {
-    await storage.set({ cooldowns: cooldownNow(), overrideEnabled: true, overrideType: 'emergency', emergencyOverridesPerWeek: 1 });
+    await storage.set({ cooldowns: cooldownNow(), emergencyEnabled: true, emergencyOverridesPerWeek: 1 });
     await storage.set({ emergencyOverrideUsage: { weekKey: await page.evaluate(() => {
         const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -52,11 +68,19 @@ test('With no passes left the cooldown screen says so and offers no override', a
     await expect(page.locator('#emergency-btn')).toHaveCount(0);
 });
 
-test('No override at all by default: the cooldown screen has no Extend or Emergency button', async ({ page, storage }) => {
+test('By default: emergency passes on, no Extend button', async ({ page, storage }) => {
     await storage.set({ cooldowns: cooldownNow() });
     await expectBlocked(page, VIDEO_A);
     await expect(page.locator('h1')).toHaveText('Cooldown Active');
-    await expect(page.locator('#extend-btn, #emergency-btn')).toHaveCount(0);
+    await expect(page.locator('#extend-btn')).toHaveCount(0);
+    await expect(page.locator('#emergency-btn')).toHaveCount(1);
+});
+
+test('Emergency passes switched off: the block screen links to Settings instead', async ({ page, storage }) => {
+    await storage.set({ cooldowns: cooldownNow(), emergencyEnabled: false });
+    await expectBlocked(page, VIDEO_A);
+    await expect(page.locator('#emergency-btn')).toHaveCount(0);
+    await expect(page.locator('#emergency-settings-link')).toHaveText('Emergency overrides are off · turn on in Settings');
 });
 
 test('Close Tab closes the tab, even during the input delay', async ({ context, storage }) => {

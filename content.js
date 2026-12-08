@@ -56,7 +56,7 @@
     console.log("Website Time Blocking: Content script running for", domain);
 
     // Check if we are a target site
-    const data = await getStorage(['targetSites', 'activeSessions']);
+    const data = await getStorage(['targetSites', 'activeSessions', 'overrideGrants']);
     const targetSites = data.targetSites || DEFAULT_TARGETS;
     
     // Simple check: is domain in target sites?
@@ -80,9 +80,28 @@
         }
     }
 
+    // Emergency override grant for this domain (spec 03): not a session, shown instead of one
+    // while it runs. No heartbeat for it (grants are never billed to scheduled limits).
+    let currentGrant = (data.overrideGrants && data.overrideGrants[domain]) || null;
+
+    function activeGrantTimeLeft() {
+        if (!currentGrant || typeof currentGrant.endTime !== 'number') return 0;
+        return Math.max(0, currentGrant.endTime - Date.now());
+    }
+
     function updateOverlay(session) {
         if (!overlay) createOverlay();
         if (!overlay) return; // Should exist
+
+        const grantLeft = activeGrantTimeLeft();
+        if (grantLeft > 0) {
+            overlay.style.display = 'flex';
+            const minutes = Math.floor(grantLeft / 60000);
+            const seconds = Math.floor((grantLeft % 60000) / 1000);
+            overlay.textContent = `Emergency ${minutes}:${seconds.toString().padStart(2, '0')}`;
+            overlay.classList.add('wtb-warning');
+            return;
+        }
 
         if (!session) {
             overlay.style.display = 'none';
@@ -162,10 +181,19 @@
         }
     }
 
+    function ensureOverlayTimer() {
+        if (timerInterval) return;
+        updateOverlay(currentSession);
+        timerInterval = setInterval(() => updateOverlay(currentSession), 1000);
+    }
+
+    if (activeGrantTimeLeft() > 0) ensureOverlayTimer();
+
     // Initial Check
     if (data.activeSessions && data.activeSessions[domain]) {
         currentSession = data.activeSessions[domain];
         updateOverlay(currentSession);
+        if (timerInterval) clearInterval(timerInterval);
 
         // Start lighter timer for duration updates AND heartbeats
         timerInterval = setInterval(() => {
@@ -177,6 +205,19 @@
 
     // Listen for changes
     chrome.storage.onChanged.addListener((changes, namespace) => {
+        if (namespace === 'local' && changes.overrideGrants) {
+            const grants = changes.overrideGrants.newValue || {};
+            currentGrant = grants[domain] || null;
+            if (activeGrantTimeLeft() > 0) {
+                ensureOverlayTimer();
+            } else {
+                updateOverlay(currentSession);
+                if (!currentSession && timerInterval) {
+                    clearInterval(timerInterval);
+                    timerInterval = null;
+                }
+            }
+        }
         if (namespace === 'local' && changes.activeSessions) {
             const newSessions = changes.activeSessions.newValue || {};
             const session = newSessions[domain];
@@ -184,7 +225,10 @@
             // Just update reference, don't churn timers
             currentSession = session;
 
-            if (!session) {
+            if (!session && activeGrantTimeLeft() > 0) {
+                // Session ended, emergency grant still running: keep showing it.
+                stopHeartbeat();
+            } else if (!session) {
                 // Session ended
                 if (overlay) overlay.style.display = 'none';
                 if (timerInterval) {

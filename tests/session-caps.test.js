@@ -98,7 +98,7 @@ test('active scheduled limit does not trim a shorter request, or count sessions'
 });
 
 test('the extend grant is not trimmed by the scheduled limit', async () => {
-    setStorage({ scheduledLimits: [allDayLimit(10)] });
+    setStorage({ scheduledLimits: [allDayLimit(10)], quickExtendEnabled: true });
     await start(IG, 'duration', 0.5, 'extend');
     expect(sessionFor('instagram.com').durationMinutes).toBe(0.5);
 });
